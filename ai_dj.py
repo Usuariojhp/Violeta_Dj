@@ -25,6 +25,7 @@ from dj_brain import get_brain
 from set_engine import build_set, next_mood, normalize_mood, DEFAULT_MOOD
 from track_intel import enrich_tracks
 from voice_command import get_voice
+from lyrics_lrc import load_lrc, line_at
 
 # ------------------------------------------------------------------ color --
 # Deteccion automatica de nivel de color:
@@ -180,7 +181,6 @@ def _lerp(c1, c2, t):
 
 SCOPES = ('todas', 'interno', 'externo')
 
-
 def _source_of(path):
     """Clasifica una ruta como almacenamiento interno, externo u otro."""
     p = (path or '').replace('\\', '/')
@@ -243,6 +243,9 @@ class DJLiviApp:
         self.search_sel = 0
         self.sleep_minutes = 0
         self.sleep_deadline = None
+        self.radio_mode = True
+        self._lyrics_path = None
+        self._lyrics = []
 
     # ------------------------------------------------------------------ UI --
 
@@ -364,6 +367,16 @@ class DJLiviApp:
                 self._box_line(width, stats, C_GRAY),
                 self._box_bottom(width)]
 
+    def _lyric_line(self, track, pos):
+        """Linea de letra que corresponde al segundo actual (cache por pista)."""
+        if not track:
+            return ''
+        path = track.get('path')
+        if path != self._lyrics_path:
+            self._lyrics_path = path
+            self._lyrics = load_lrc(path)
+        return line_at(self._lyrics, pos)
+
     def _np_box(self, width):
         status = self.mixer.get_status()
         track = status.get('track')
@@ -378,7 +391,8 @@ class DJLiviApp:
             star = C_YELLOW + '★ ' + C_RESET if fav else ''
             body.append(star + C_BOLD + C_VIOLET + title + C_RESET)
             body.append(C_CYAN + artist + C_RESET)
-            body.append('')
+            lyric = self._lyric_line(track, pos)
+            body.append(C_GRAY + '♪ ' + lyric + C_RESET if lyric else '')
             pct = min(1.0, max(0.0, pos / dur)) if dur > 0 else 0.0
             bar_w = max(10, width - 22)
             body.append('  ' + self._progress_bar(pct, bar_w) + f"  {C_BOLD}{pct * 100:3.0f}%{C_RESET}")
@@ -414,25 +428,36 @@ class DJLiviApp:
                 + [self._box_bottom(width)])
 
     def _status_bar(self, width):
-        bits = []
-        bits.append((C_GREEN if not self.force_offline else C_RED) +
-                    ('● online' if not self.force_offline else '● offline') + C_RESET)
-        if width >= 62:
-            bits.append(C_LABEL + 'shuffle ' + (C_GREEN + 'ON' + C_RESET if self.shuffle_mode
-                                                else C_GRAY + 'OFF' + C_RESET))
-        if width >= 76:
-            bits.append(C_LABEL + 'voz ' + (C_GREEN + 'ON' + C_RESET if self.voice_enabled
-                                            else C_GRAY + 'OFF' + C_RESET))
-        if width >= 88:
-            xf = f"{self.crossfade_sec:.1f}s" if self.crossfade_sec > 0 else 'off'
-            bits.append(C_LABEL + 'xfade ' + C_CYAN + xf + C_RESET)
-        if self.mood and width >= 96:
-            bits.append(C_PINK + 'mood:' + str(self.mood) + C_RESET)
-        scope_c = C_GRAY if self.scope == 'todas' else C_VIOLET
+        def state_bit(label, on, color_on=C_GREEN):
+            value = (color_on + 'ON' + C_RESET) if on else (C_GRAY + 'OFF' + C_RESET)
+            return C_LABEL + label + ' ' + value + C_RESET
+
+        bits = [(C_GREEN if not self.force_offline else C_RED) +
+                ('● online' if not self.force_offline else '● offline') + C_RESET]
         if self.sleep_deadline:
             mins = max(0, int((self.sleep_deadline - time.time()) // 60)) + 1
             bits.append(C_YELLOW + f'dormir {mins}m' + C_RESET)
-        bits.append(C_LABEL + 'ámbito ' + scope_c + self._scope_label() + C_RESET)
+        scope_c = C_GRAY if self.scope == 'todas' else C_VIOLET
+        tail = [C_LABEL + 'ámbito ' + scope_c + self._scope_label() + C_RESET]
+        xf = f"{self.crossfade_sec:.1f}s" if self.crossfade_sec > 0 else 'off'
+        extras = [
+            state_bit('shuffle', self.shuffle_mode),
+            state_bit('radio', self.radio_mode, C_VIOLET),
+            state_bit('voz', self.voice_enabled),
+        ]
+        if self.mood:
+            extras.append(C_PINK + 'mood:' + str(self.mood) + C_RESET)
+        extras.append(C_LABEL + 'xfade ' + C_CYAN + xf + C_RESET)
+
+        def plen(items):
+            return _vis_len('  ' + ' · '.join(items))
+
+        for bit in extras:
+            if plen(bits + [bit] + tail) <= width:
+                bits.append(bit)
+        bits += tail
+        while len(bits) > 1 and plen(bits) > width:
+            bits.pop(1)
         line = '  ' + C_LABEL + ' · '.join(bits) + C_RESET
         return _fit_ansi(line, width, ellipsis=False)
 
@@ -446,7 +471,7 @@ class DJLiviApp:
             f"{C_BOLD}←{C_RESET} / {C_BOLD}→{C_RESET} ±10 segundos",
             f"{C_BOLD}S{C_RESET} shuffle",
             f"{C_BOLD}f{C_RESET} favorito · {C_BOLD}F{C_RESET} solo favoritos",
-            f"{C_BOLD}d{C_RESET} dormir 15/30/45/60/90",
+            f"{C_BOLD}p{C_RESET} radio infinita · {C_BOLD}d{C_RESET} dormir",
             f"{C_BOLD}X{C_RESET} crossfade",
         ]
         right = [
@@ -529,7 +554,10 @@ class DJLiviApp:
         else:
             out += np_box + q_box
         out.append('')
-        out.append(_fit_ansi('  ' + C_LABEL + '/ buscar · r azar · R carpeta · Tab ámbito · E explorar · ? ayuda' + C_RESET, lay['total'], ellipsis=False))
+        hint = ('/ buscar · r azar · R carpeta · Tab ámbito · E explorar · ? ayuda'
+                if lay['total'] >= 78 else
+                '/ buscar · Tab ámbito · r azar · E explorar · ? ayuda')
+        out.append(_fit_ansi('  ' + C_LABEL + hint + C_RESET, lay['total'], ellipsis=False))
         self._emit(out, self._status_bar(lay['total']))
 
     def _alt_screen(self, lay, rows):
@@ -725,6 +753,42 @@ class DJLiviApp:
                 pass
         threading.Thread(target=speak, daemon=True).start()
 
+    def refill_radio(self):
+        """Extiende la cola con pistas parecidas a la ultima reproducida."""
+        base = None
+        if self.current_queue and 0 <= self.queue_index < len(self.current_queue):
+            base = self.current_queue[self.queue_index]
+        elif self.history:
+            base = self.history[-1]
+        pool = self._scoped_tracks()
+        if not pool:
+            return False
+        recent = {t.get('path') for t in self.history[-40:] if t}
+        fresh = [t for t in pool if t.get('path') not in recent]
+        if len(fresh) >= 8:
+            pool = fresh
+        terms = []
+        if base:
+            for key in ('artist', 'genre', 'folder'):
+                val = (base.get(key) or '').strip()
+                if val and val.lower() not in [x.lower() for x in terms]:
+                    terms.append(val)
+        mood = normalize_mood(self.mood) or DEFAULT_MOOD
+        queue = []
+        if terms:
+            queue, _ = build_set(pool, minutes=30, mood=mood, terms=terms,
+                                 max_tracks=10)
+        if len(queue) < 3:
+            queue, _ = build_set(pool, minutes=30, mood=mood, max_tracks=10)
+        if not queue:
+            return False
+        self.current_queue = queue
+        self.queue_index = 0
+        who = (base or {}).get('artist') or (base or {}).get('folder') or 'mezcla'
+        self.context_name = f"Radio · {who}"
+        self.play_current_track(trigger_speech=False)
+        return True
+
     def advance_track(self, quick=False):
         if not self.current_queue:
             return
@@ -737,6 +801,8 @@ class DJLiviApp:
             if self.auto_dj and self.mood:
                 self.build_auto_queue(minutes=45, mood=self.mood)
                 # build_auto_queue ya pone queue_index=0 y llama play_current_track
+                return
+            if self.radio_mode and self.refill_radio():
                 return
             if self.shuffle_mode:
                 random.shuffle(self.current_queue)
@@ -1262,6 +1328,10 @@ class DJLiviApp:
                         self.play_favorites()
                     elif ch in ('d', 'D'):
                         self.cycle_sleep_timer()
+                    elif ch in ('p', 'P'):
+                        self.radio_mode = not self.radio_mode
+                        self.status_msg = ("Radio infinita: ON" if self.radio_mode
+                                           else "Radio infinita: OFF")
                     elif ch in ('t', 'T'):
                         self.current_queue = list(self._scoped_tracks())
                         if self.shuffle_mode:

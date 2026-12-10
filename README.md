@@ -14,12 +14,12 @@ Reproductor de audio inteligente para **Linux** y **Android (Termux)** con arqui
 * **Detección total del almacenamiento:** escaneo recursivo de `/sdcard`, `~/Música`, `~/Descargas`, etc., omitiendo rutas de sistema. Caché del índice (`.library_cache.json`) con TTL y `--rescan` para forzar actualización.
 * **Crossfade continuo real:** doble consola MPV para transiciones sin silencios.
 * **Avance automático ágil:** el salto de canción a canción usa un crossfade corto (~3 s) para que la siguiente llegue al máximo justo al terminar la anterior.
-* **Navegación por carpetas o canción individual**, modo aleatorio (Shuffle) y cola/historial.
+* **Navegación por carpetas o canción individual**, búsqueda por ámbito (todas / interno / externo), pista o carpeta al azar, radio infinita, temporizador de sueño, cola/historial y letras `.lrc` en la terminal.
 * **Favoritos, volumen maestro y crossfade configurables**, persistentes entre sesiones.
 * **Carátulas reales** extraídas con `mutagen` desde los archivos (caché en `covers/`).
 * **Letras con resaltado sincronizado (LRC)** vía `syncedlyrics` (cacheadas en `lyrics/`), con búsqueda perezosa al cambiar de pista.
 * **Interfaz web glassmorphism** optimizada para móvil y escritorio, con buscador con resaltado, filtro de favoritos, ecualizador animado y reanudación de la última pista. **Instalable como app (PWA)** desde el navegador.
-* **Interfaz de consola (CLI)** interactiva con explorador de carpetas, buscador `/`, vistas de cola e historial y rediseñado con caja ANSI.
+* **Interfaz de consola (CLI)** minimalista: solo lo que suena y lo que sigue, buscador `/` con ámbitos, favoritos, aleatorio, radio infinita, temporizador y letras `.lrc`.
 * **Locución inteligente:** intervenciones breves con voz neuronal (`Edge-TTS` online o `Piper` offline), pre-generada para la canción siguiente mientras suena la actual para evitar esperas.
 * **Control remoto por Telegram:** `/play /next /vol 80 /xf 4.5 /voz /shuffle ...` desde el teléfono.
 * **Launcher unificado** `start_violeta.sh` (web + bot en tmux con auto-reinicio y wake-lock).
@@ -190,25 +190,35 @@ El bot (sesión `tg_bot`) también controla el reproductor. Requiere que el DJ e
 | :---: | :--- |
 | `ESPACIO` | Pausar / Reanudar |
 | `N` | Siguiente pista (crossfade) |
-| `B` / `R` | Pista anterior |
+| `B` | Pista anterior |
 | `S` | Shuffle on/off |
 | `V` | Voz de Violeta on/off |
 | `X` | Ciclar crossfade (0 / 3 / 4.5 / 6 / 8 s) |
-| `F` | Marcar / desmarcar favorito |
+| `f` | Marcar / desmarcar favorito |
+| `F` | Reproducir solo favoritos |
+| `r` | Pista al azar dentro del ámbito |
+| `R` | Carpeta al azar dentro del ámbito |
+| `p` | Radio infinita on/off (sigue con pistas parecidas) |
+| `d` | Temporizador de sueño (15 / 30 / 45 / 60 / 90 min / off) |
+| `Tab` | Cambiar ámbito: todas > interno > externo |
+| `i` / `u` / `g` | Ámbito interno / externo / todas |
 | `E` | Modo explorador (navegación por carpetas) |
 | `C` | Vista de cola (siguientes) |
 | `H` | Vista de historial |
-| `/` | Buscador (escribe, `Enter` reproduce la primera coincidencia, `Esc` cancela, `Borrar` borra) |
+| `/` | Buscador (escribe, `↑`/`↓` elige, `Enter` reproduce, `Tab` cambia ámbito, `Esc` cancela) |
 | `A` | Auto-DJ: arma set armonico de 45 min |
 | `M` | Cambiar mood (chill > energico > fiesta > enfoque) |
 | `Z` | Comando de voz (requiere `GROQ_API_KEY`) |
-| `T` | Reproducir todo el dispositivo |
-| `1` – `8` | Reproducir carpeta |
+| `T` | Reproducir todo el ámbito activo |
 | `.` / `>` | Adelantar 10 s |
 | `,` / `<` | Retroceder 10 s |
 | `↑` / `↓` | Siguiente / anterior (en modo normal) |
 | `→` / `←` | Adelantar / retroceder 10 s (en modo normal) |
+| `?` | Ayuda |
 | `Q` | Salir |
+
+Si hay un archivo `.lrc` junto al audio, la terminal muestra la línea de letra
+sincronizada en el panel de reproducción.
 
 ### Modo explorador (`E`)
 
