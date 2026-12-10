@@ -89,13 +89,15 @@ Abre el navegador en `http://localhost:5000`.
 
 ### El cerebro (opcional pero recomendado)
 
-Copiá `.env.example` a `.env` y completá **una** key (todas gratuitas):
+Copiá `.env.example` a `.env` y completá **una** key (todas gratuitas).
+El `.env` se lee solo al arrancar, sin exportar variables. Los nombres viejos
+`VIOLETA_LLM_PROVIDER` / `VIOLETA_LLM_MODEL` siguen funcionando como alias.
 
 | Proveedor | Key | Notas |
 | --- | --- | --- |
-| `VIOLETA_LLM_PROVIDER=google` | `GOOGLE_API_KEY` | [AI Studio](https://aistudio.google.com/apikey), sin tarjeta |
-| `VIOLETA_LLM_PROVIDER=groq` | `GROQ_API_KEY` | [Groq](https://console.groq.com/keys), rápido; también habilita la voz |
-| `VIOLETA_LLM_PROVIDER=openrouter` | `OPENROUTER_API_KEY` | [OpenRouter](https://openrouter.ai/keys), modelos `:free` |
+| `DJ_LLM_PROVIDER=google` | `GOOGLE_API_KEY` | [AI Studio](https://aistudio.google.com/apikey), sin tarjeta |
+| `DJ_LLM_PROVIDER=groq` | `GROQ_API_KEY` | [Groq](https://console.groq.com/keys), rápido; también habilita la voz |
+| `DJ_LLM_PROVIDER=openrouter` | `OPENROUTER_API_KEY` | [OpenRouter](https://openrouter.ai/keys), modelos `:free` |
 
 Sin keys el reproductor funciona igual (locuciones por plantillas + Piper).
 

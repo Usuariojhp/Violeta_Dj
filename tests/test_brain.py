@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dj_brain import DJBrain  # noqa: E402
+import dj_brain  # noqa: E402
 
 
 def _brain(**kwargs):
@@ -84,6 +85,43 @@ def test_fallback_cuando_el_proveedor_falla():
     assert brain.track_intro_line({"path": "z.mp3"}) is None
     assert brain.parse_request("pone rock") is None
     assert brain.chat_reply("hola") is None
+
+
+def test_google_reintenta_con_modelo_de_respaldo():
+    brain = _brain()
+    brain.provider = "google"
+    brain.conf = dict(dj_brain.PROVIDER_DEFAULTS["google"])
+    brain.model = "modelo-inexistente"
+    vistos = []
+
+    def fake_post(url, payload, headers, timeout=None):
+        vistos.append(url)
+        if "modelo-inexistente" in url:
+            raise RuntimeError("HTTP 404: model not found")
+        return {"candidates": [{"content": {"parts": [{"text": '{"line": "ok"}'}]}}]}
+
+    brain._post = fake_post
+    assert brain._call_provider("hola") == '{"line": "ok"}'
+    assert brain.model == "gemini-3.1-flash-lite"
+    assert len(vistos) == 2
+
+
+def test_google_no_reintenta_si_el_error_no_es_404():
+    brain = _brain()
+    brain.provider = "google"
+    brain.conf = dict(dj_brain.PROVIDER_DEFAULTS["google"])
+    brain.model = "modelo-inexistente"
+
+    def fake_post(url, payload, headers, timeout=None):
+        raise RuntimeError("HTTP 429: quota")
+
+    brain._post = fake_post
+    try:
+        brain._call_provider("hola")
+    except RuntimeError as exc:
+        assert "429" in str(exc)
+    else:
+        raise AssertionError("deberia propagar el error")
 
 
 def test_cache_persistente(monkeypatch, tmp_path):

@@ -18,6 +18,8 @@ import time
 import random
 import threading
 
+import dotenv_lite  # noqa: F401  (carga .env antes de leer las keys)
+
 try:
     import requests
 except Exception:  # pragma: no cover
@@ -37,7 +39,8 @@ PERSONA = (
 PROVIDER_DEFAULTS = {
     "google": {
         "url": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        "model": "gemini-3-flash-lite",
+        "model": "gemini-3.5-flash-lite",
+        "fallback_model": "gemini-3.1-flash-lite",
         "key_env": "GOOGLE_API_KEY",
     },
     "groq": {
@@ -60,8 +63,22 @@ MOOD_LABELS = {
 }
 
 
+# Variables historicas (VIOLETA_*) que siguen aceptandose como alias.
+ENV_ALIASES = {
+    "DJ_LLM_PROVIDER": "VIOLETA_LLM_PROVIDER",
+    "DJ_LLM_MODEL": "VIOLETA_LLM_MODEL",
+    "DJ_BRAIN_TIMEOUT": "VIOLETA_BRAIN_TIMEOUT",
+    "DJ_BRAIN_DEBUG": "VIOLETA_BRAIN_DEBUG",
+}
+
+
 def _env(name, default=None):
-    return os.environ.get(name, default)
+    value = os.environ.get(name)
+    if value is None:
+        alias = ENV_ALIASES.get(name)
+        if alias:
+            value = os.environ.get(alias)
+    return default if value is None else value
 
 
 class DJBrain:
@@ -115,22 +132,37 @@ class DJBrain:
         """Devuelve texto puro del proveedor configurado o lanza excepcion."""
         system = PERSONA
         if self.provider == "google":
-            url = self.conf["url"].format(model=self.model)
-            data = self._post(
-                url,
-                {
-                    "systemInstruction": {"parts": [{"text": system}]},
-                    "contents": [{"role": "user",
-                                  "parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "temperature": 0.9,
-                        "maxOutputTokens": max_tokens,
-                        "responseMimeType": "application/json",
-                    },
+            payload = {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user",
+                              "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.9,
+                    "maxOutputTokens": max_tokens,
+                    "responseMimeType": "application/json",
                 },
-                {"x-goog-api-key": self.api_key},
-            )
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            }
+            headers = {"x-goog-api-key": self.api_key}
+            # Los ids de Gemini cambian seguido: si el modelo no existe (404)
+            # se reintenta una vez con el Flash-Lite de la generacion previa.
+            models = [self.model]
+            fb = self.conf.get("fallback_model")
+            if fb and fb != self.model:
+                models.append(fb)
+            last_error = None
+            for model in models:
+                url = self.conf["url"].format(model=model)
+                try:
+                    data = self._post(url, payload, headers)
+                except RuntimeError as exc:
+                    last_error = exc
+                    if "404" not in str(exc):
+                        raise
+                    continue
+                if model != self.model:
+                    self.model = model
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            raise last_error
 
         headers = {"Authorization": "Bearer %s" % self.api_key,
                    "Content-Type": "application/json"}

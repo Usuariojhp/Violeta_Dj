@@ -14,6 +14,8 @@ import wave
 import struct
 import threading
 
+import dotenv_lite  # noqa: F401  (carga .env antes de leer las keys)
+
 try:
     import requests
 except Exception:  # pragma: no cover

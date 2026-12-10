@@ -22,7 +22,8 @@ Tests: `python3 -m pytest tests/ -q`
 | `music_scanner.py` | Escanea el dispositivo y arma `all_tracks` + `folder_map`. Parsea "Artista - Titulo". Cache TTL en `.library_cache.json`. |
 | `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, normalizacion y ducking de voz. |
 | `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. |
-| `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. |
+| `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. Lee `.env`. |
+| `dotenv_lite.py` | Carga `.env` sin dependencias (sustituye a python-dotenv). |
 | `track_intel.py` | Metadatos (mutagen), BPM/key opcional (librosa), cache en ~/.cache/violeta. |
 | `lyrics_lrc.py` | Lee letras `.lrc` junto al audio y resuelve la linea activa por segundo. |
 | `loudness.py` | Normalizacion de volumen por pista (ffmpeg + cache en ~/.cache/violeta). |
@@ -44,8 +45,8 @@ Tests: `python3 -m pytest tests/ -q`
    comentario cae a las plantillas. Nunca se interrumpe la musica.
 3. **Lineas cortas.** Los comentarios de voz deben tener max ~14 palabras:
    el TTS tiene timeout de 3.5s y si no, suena cortado.
-4. **Las API keys van solo por variables de entorno** (ver `.env.example`).
-   Nunca en el codigo ni en el repo.
+4. **Las API keys van solo por entorno o `.env`** (ver `.env.example`, que
+   esta gitignorado). Nunca en el codigo ni en el repo.
 5. Los comentarios estan en espanol neutro, sin emojis.
 6. Si tocas `set_engine.build_set`, debe seguir siendo determinista con
    `seed` fija (los tests dependen de eso).
@@ -54,13 +55,13 @@ Tests: `python3 -m pytest tests/ -q`
 
 | Variable | Default | Para que |
 | --- | --- | --- |
-| `VIOLETA_LLM_PROVIDER` | `google` | `google` \| `groq` \| `openrouter` |
+| `DJ_LLM_PROVIDER` | `google` | `google` \| `groq` \| `openrouter` (alias: `VIOLETA_LLM_PROVIDER`) |
 | `GOOGLE_API_KEY` | - | cerebro con Google AI Studio |
 | `GROQ_API_KEY` | - | cerebro + STT (Whisper) con Groq |
 | `OPENROUTER_API_KEY` | - | cerebro con modelos `:free` de OpenRouter |
-| `VIOLETA_LLM_MODEL` | por proveedor | forzar un modelo concreto |
-| `VIOLETA_BRAIN_TIMEOUT` | `8` | segundos por llamada al LLM |
-| `VIOLETA_BRAIN_DEBUG` | - | imprime por que cayo al fallback |
+| `DJ_LLM_MODEL` | `gemini-3.5-flash-lite` / por proveedor | forzar un modelo concreto (alias: `VIOLETA_LLM_MODEL`) |
+| `DJ_BRAIN_TIMEOUT` | `8` | segundos por llamada al LLM (alias: `VIOLETA_BRAIN_TIMEOUT`) |
+| `DJ_BRAIN_DEBUG` | - | imprime por que cayo al fallback (alias: `VIOLETA_BRAIN_DEBUG`) |
 | `VIOLETA_API_URL` | `http://127.0.0.1:5000` | destino del servidor MCP |
 
 ## MCP / agente

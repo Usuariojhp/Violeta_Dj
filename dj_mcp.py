@@ -13,6 +13,8 @@ import json
 import urllib.request
 import urllib.error
 
+import dotenv_lite  # noqa: F401  (carga .env antes de leer VIOLETA_API_URL)
+
 VIOLETA_API_URL = os.environ.get("VIOLETA_API_URL", "http://127.0.0.1:5000").rstrip("/")
 
 
