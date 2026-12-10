@@ -178,6 +178,22 @@ def _lerp(c1, c2, t):
     return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
 
 
+SCOPES = ('todas', 'interno', 'externo')
+
+
+def _source_of(path):
+    """Clasifica una ruta como almacenamiento interno, externo u otro."""
+    p = (path or '').replace('\\', '/')
+    if p.startswith(('/sdcard', '/storage/emulated')):
+        return 'interno'
+    if p.startswith(('/storage/', '/media/', '/mnt/', '/run/media/')):
+        return 'externo'
+    home = os.path.expanduser('~')
+    if home and p.startswith(home):
+        return 'interno'
+    return 'otro'
+
+
 class DJLiviApp:
     W = 62
     H = '─'
@@ -221,10 +237,12 @@ class DJLiviApp:
 
         # Estado UI simple
         self.show_help = False
-        self.folder_page = 0
         self.browse_page = 0
         self._eq_tick = 0
-        self.folder_input = ''
+        self.scope = 'todas'
+        self.search_sel = 0
+        self.sleep_minutes = 0
+        self.sleep_deadline = None
 
     # ------------------------------------------------------------------ UI --
 
@@ -395,56 +413,26 @@ class DJLiviApp:
                 + [self._box_line(width, ln, C_TEXT) for ln in rows[:5]]
                 + [self._box_bottom(width)])
 
-    def _folders_box(self, width, body_rows):
-        if not self.folder_names:
-            return []
-        per_line = 3 if width >= 80 else 1
-        body_rows = max(1, body_rows)
-        self._folders_body_rows = body_rows
-        per_page = body_rows * per_line
-        pages = max(1, math.ceil(len(self.folder_names) / per_page))
-        page = max(0, min(self.folder_page, pages - 1))
-        self.folder_page = page
-        start = page * per_page
-        chunk = self.folder_names[start:start + per_page]
-        cw = max(10, (width - 4 - (per_line - 1) * 2) // per_line)
-        rows = []
-        for i in range(0, len(chunk), per_line):
-            cells = []
-            for j, name in enumerate(chunk[i:i + per_line]):
-                idx = start + i + j
-                count = len(self.folder_map.get(name, []))
-                cell = (f"{C_VIOLET}{idx + 1}{C_RESET}{C_LABEL}.{C_RESET} "
-                        f"{C_CYAN}{name}{C_RESET} {C_LABEL}({count}){C_RESET}")
-                cells.append(_fit_ansi(cell, cw))
-            rows.append('  '.join(cells))
-        while len(rows) < body_rows:
-            rows.append('')
-        if self.folder_input:
-            right = C_YELLOW + '#' + self.folder_input + C_RESET + C_LABEL + ' Enter' + C_RESET
-        else:
-            right = C_PINK + f"{page + 1}/{pages}" + C_RESET
-        out = [self._box_top(width, 'CARPETAS', right)]
-        out += [self._box_line(width, ln, C_TEXT) for ln in rows]
-        out.append(self._box_line(width, C_LABEL + 'número + Enter · [ ] página · E explorar · ? ayuda' + C_RESET, C_LABEL))
-        out.append(self._box_bottom(width))
-        return out
-
     def _status_bar(self, width):
         bits = []
         bits.append((C_GREEN if not self.force_offline else C_RED) +
                     ('● online' if not self.force_offline else '● offline') + C_RESET)
-        bits.append(C_LABEL + 'shuffle ' + (C_GREEN + 'ON' + C_RESET if self.shuffle_mode
+        if width >= 62:
+            bits.append(C_LABEL + 'shuffle ' + (C_GREEN + 'ON' + C_RESET if self.shuffle_mode
+                                                else C_GRAY + 'OFF' + C_RESET))
+        if width >= 76:
+            bits.append(C_LABEL + 'voz ' + (C_GREEN + 'ON' + C_RESET if self.voice_enabled
                                             else C_GRAY + 'OFF' + C_RESET))
-        bits.append(C_LABEL + 'voz ' + (C_GREEN + 'ON' + C_RESET if self.voice_enabled
-                                        else C_GRAY + 'OFF' + C_RESET))
-        xf = f"{self.crossfade_sec:.1f}s" if self.crossfade_sec > 0 else 'off'
-        bits.append(C_LABEL + 'xfade ' + C_CYAN + xf + C_RESET)
-        if self.mood:
+        if width >= 88:
+            xf = f"{self.crossfade_sec:.1f}s" if self.crossfade_sec > 0 else 'off'
+            bits.append(C_LABEL + 'xfade ' + C_CYAN + xf + C_RESET)
+        if self.mood and width >= 96:
             bits.append(C_PINK + 'mood:' + str(self.mood) + C_RESET)
-        if self.folder_input:
-            bits.append(C_YELLOW + 'carpeta #' + self.folder_input + C_RESET)
-        bits.append(C_BOLD + '? ayuda' + C_RESET)
+        scope_c = C_GRAY if self.scope == 'todas' else C_VIOLET
+        if self.sleep_deadline:
+            mins = max(0, int((self.sleep_deadline - time.time()) // 60)) + 1
+            bits.append(C_YELLOW + f'dormir {mins}m' + C_RESET)
+        bits.append(C_LABEL + 'ámbito ' + scope_c + self._scope_label() + C_RESET)
         line = '  ' + C_LABEL + ' · '.join(bits) + C_RESET
         return _fit_ansi(line, width, ellipsis=False)
 
@@ -457,23 +445,24 @@ class DJLiviApp:
             f"{C_BOLD}N{C_RESET} / {C_BOLD}B{C_RESET} siguiente / anterior",
             f"{C_BOLD}←{C_RESET} / {C_BOLD}→{C_RESET} ±10 segundos",
             f"{C_BOLD}S{C_RESET} shuffle",
-            f"{C_BOLD}F{C_RESET} favorito",
+            f"{C_BOLD}f{C_RESET} favorito · {C_BOLD}F{C_RESET} solo favoritos",
+            f"{C_BOLD}d{C_RESET} dormir 15/30/45/60/90",
             f"{C_BOLD}X{C_RESET} crossfade",
         ]
         right = [
+            f"{C_BOLD}/{C_RESET} buscar en todo",
+            f"{C_BOLD}Tab{C_RESET} ámbito todas/interno/externo",
+            f"{C_BOLD}i{C_RESET} / {C_BOLD}u{C_RESET} / {C_BOLD}g{C_RESET} interno/externo/todas",
+            f"{C_BOLD}r{C_RESET} pista al azar · {C_BOLD}R{C_RESET} carpeta al azar",
             f"{C_BOLD}E{C_RESET} explorar carpetas",
             f"{C_BOLD}C{C_RESET} / {C_BOLD}H{C_RESET} cola / historial",
-            f"{C_BOLD}/{C_RESET} buscar",
-            f"{C_BOLD}T{C_RESET} todo el dispositivo",
-            f"{C_BOLD}A{C_RESET} auto-dj",
-            f"{C_BOLD}M{C_RESET} mood",
         ]
         merged = self._merge_cols(
             [_pad_ansi(_fit_ansi(ln, half), half) for ln in left],
             [_pad_ansi(_fit_ansi(ln, half), half) for ln in right], 2)
         out = [self._box_top(w, 'AYUDA', C_PINK + '? cerrar' + C_RESET)]
         out += [self._box_line(w, ln, C_TEXT) for ln in merged]
-        out.append(self._box_line(w, C_LABEL + 'V voz · Z comando de voz · Q salir' + C_RESET, C_LABEL))
+        out.append(self._box_line(w, C_LABEL + 'T todo · A auto-dj · M mood · V voz · Z comando · Q salir' + C_RESET, C_LABEL))
         out.append(self._box_bottom(w))
         return out
 
@@ -507,16 +496,23 @@ class DJLiviApp:
             return
 
         if self.search_active:
+            total = len(self.search_results)
+            window = max(4, rows - 6)
+            start = 0
+            if self.search_sel >= window:
+                start = self.search_sel - window + 1
             items = []
-            for i, t in enumerate(self.search_results[:10]):
+            for i, t in enumerate(self.search_results[start:start + window]):
+                idx = start + i
                 title = t.get('title') or t.get('filename') or ''
                 artist = t.get('artist') or t.get('folder') or ''
-                mark = C_GREEN + '▸ ' + C_RESET if i == 0 else '  '
+                mark = C_GREEN + '▸ ' + C_RESET if idx == self.search_sel else '  '
                 items.append(mark + C_VIOLET + title + C_RESET + '  ' + C_LABEL + '· ' + artist + C_RESET)
-            head = C_BOLD + 'Buscar: ' + C_RESET + C_CYAN + self.search_query + C_LABEL + '_' + C_RESET
+            head = (C_BOLD + 'Buscar ' + C_LABEL + '[' + C_PINK + self.scope + C_LABEL + '] '
+                    + C_RESET + C_CYAN + self.search_query + C_LABEL + '_' + C_RESET)
             box = self._list_box(lay['total'], 'BUSCAR', [head] + items,
-                                 C_CYAN + f"{len(self.search_results)}" + C_RESET,
-                                 'Enter reproduce el primero · Esc cancela',
+                                 C_CYAN + f"{total}" + C_RESET,
+                                 '↑↓ elegir · Enter reproducir · Tab ámbito · Esc salir',
                                  rows_avail=max(4, rows - 5))
             self._emit(box, self._status_bar(lay['total']))
             return
@@ -532,9 +528,8 @@ class DJLiviApp:
             out += self._merge_cols(np_box, q_box, 2)
         else:
             out += np_box + q_box
-        free = rows - len(out) - 3
-        if self.folder_names and free >= 4:
-            out += [''] + self._folders_box(lay['total'], free - 2)
+        out.append('')
+        out.append(_fit_ansi('  ' + C_LABEL + '/ buscar · r azar · R carpeta · Tab ámbito · E explorar · ? ayuda' + C_RESET, lay['total'], ellipsis=False))
         self._emit(out, self._status_bar(lay['total']))
 
     def _alt_screen(self, lay, rows):
@@ -812,6 +807,30 @@ class DJLiviApp:
         self.state['favorites'] = sorted(self.favorites)
         self.state.save()
 
+    def play_favorites(self):
+        tracks = [t for t in self.all_tracks if t.get('path') in self.favorites]
+        if not tracks:
+            self.status_msg = "Sin favoritos aun (f para agregar)"
+            return
+        random.shuffle(tracks)
+        self.current_queue = tracks
+        self.queue_index = 0
+        self.context_name = f"Favoritos ({len(tracks)})"
+        self.play_current_track(trigger_speech=False)
+        self.status_msg = self.context_name
+
+    def cycle_sleep_timer(self):
+        opts = [0, 15, 30, 45, 60, 90]
+        try:
+            i = opts.index(self.sleep_minutes)
+        except ValueError:
+            i = 0
+        self.sleep_minutes = opts[(i + 1) % len(opts)]
+        self.sleep_deadline = (time.time() + self.sleep_minutes * 60
+                               if self.sleep_minutes else None)
+        self.status_msg = (f"Dormir en {self.sleep_minutes} min"
+                           if self.sleep_minutes else "Temporizador off")
+
     def play_folder_by_index(self, idx):
         folders = list(self.folder_map.keys())
         if 0 <= idx < len(folders):
@@ -881,11 +900,66 @@ class DJLiviApp:
                 self.play_current_track(trigger_speech=False)
         self.mode = 'main'
 
+    def _scoped_tracks(self):
+        tracks = self.all_tracks
+        if self.scope == 'todas':
+            return tracks
+        return [t for t in tracks if _source_of(t.get('path')) == self.scope]
+
+    def _scope_label(self):
+        n = len(self._scoped_tracks())
+        return f"{self.scope} ({n})"
+
+    def cycle_scope(self, delta=1):
+        i = SCOPES.index(self.scope)
+        self.scope = SCOPES[(i + delta) % len(SCOPES)]
+        self.search_sel = 0
+        self.update_search()
+        self.status_msg = f"Ambito: {self.scope}"
+
+    def set_scope(self, scope):
+        if scope in SCOPES:
+            self.scope = scope
+            self.search_sel = 0
+            self.update_search()
+            self.status_msg = f"Ambito: {self.scope}"
+
+    def play_random(self, whole_folder=False):
+        tracks = self._scoped_tracks()
+        if not tracks:
+            self.status_msg = f"Sin pistas en {self.scope}."
+            return
+        if whole_folder:
+            folders = sorted({t.get('folder') or '' for t in tracks})
+            name = random.choice(folders)
+            tracks = [t for t in tracks if (t.get('folder') or '') == name]
+            self.context_name = f"Aleatorio: {name}"
+        else:
+            self.context_name = f"Aleatorio ({self.scope})"
+        queue = list(tracks)
+        random.shuffle(queue)
+        self.current_queue = queue
+        self.queue_index = 0
+        self.play_current_track(trigger_speech=False)
+        track = self.current_queue[0]
+        self.status_msg = track.get('title') or track.get('filename') or 'Aleatorio'
+
     def update_search(self):
         q = self.search_query.strip().lower()
         if not q:
             self.search_results = []
+            self.search_sel = 0
             return
+        pools = self._scoped_tracks()
+        hits = []
+        for t in pools:
+            blob = ' '.join(str(t.get(k) or '') for k in
+                            ('title', 'filename', 'artist', 'folder')).lower()
+            if q in blob:
+                hits.append(t)
+        self.search_results = hits[:60]
+        if self.search_sel >= len(self.search_results):
+            self.search_sel = max(0, len(self.search_results) - 1)
 
     def build_auto_queue(self, minutes=45, mood=None, terms=None):
         """Arma una cola armonica usando el motor de sets y la pone a sonar."""
@@ -970,24 +1044,19 @@ class DJLiviApp:
             time.sleep(0.3)
             self.mixer.play_voice_with_ducking(speech)
 
-            return
-        self.search_results = [
-            t for t in self.all_tracks
-            if q in (t.get('title') or t.get('filename') or '').lower()
-            or q in (t.get('artist') or '').lower()
-            or q in (t.get('folder') or '').lower()
-        ][:30]
-
     def commit_search(self):
         if self.search_results:
+            sel = max(0, min(self.search_sel, len(self.search_results) - 1))
             self.current_queue = list(self.search_results)
-            self.queue_index = 0
+            self.queue_index = sel
             self.context_name = f"Busqueda: {self.search_query.strip()}"
             self.play_current_track(trigger_speech=False)
-            self.status_msg = f"{self.search_results[0].get('title') or self.search_results[0].get('filename')}"
+            track = self.current_queue[sel]
+            self.status_msg = track.get('title') or track.get('filename')
         self.search_active = False
         self.search_query = ''
         self.search_results = []
+        self.search_sel = 0
         self.mode = 'main'
 
     def cancel_transient(self):
@@ -995,7 +1064,7 @@ class DJLiviApp:
         self.search_active = False
         self.search_query = ''
         self.search_results = []
-        self.folder_input = ''
+        self.search_sel = 0
 
     # ---------------------------------------------------------------- run --
 
@@ -1034,20 +1103,6 @@ class DJLiviApp:
                 break
         return seq
 
-    def _page_folders(self, delta):
-        if not self.folder_names:
-            return
-        if not hasattr(self, '_folders_body_rows'):
-            rows = shutil.get_terminal_size((100, 30)).lines
-            per_line = 3 if self._layout()['total'] >= 80 else 1
-            body_rows = max(4, rows - 15) - 2
-        else:
-            per_line = 3 if self._layout()['total'] >= 80 else 1
-            body_rows = self._folders_body_rows
-        per_page = max(1, body_rows) * per_line
-        pages = max(1, math.ceil(len(self.folder_names) / per_page))
-        self.folder_page = max(0, min(self.folder_page + delta, pages - 1))
-
     def run(self):
         self.setup()
         old_settings = termios.tcgetattr(sys.stdin)
@@ -1074,6 +1129,13 @@ class DJLiviApp:
                 else:
                     crossfade_triggered = False
 
+                # Temporizador de sueno
+                if self.sleep_deadline and time.time() >= self.sleep_deadline:
+                    self.mixer.toggle_pause()
+                    self.sleep_deadline = None
+                    self.sleep_minutes = 0
+                    self.status_msg = "Dormir: reproduccion pausada"
+
                 rlist, _, _ = select.select([sys.stdin.fileno()], [], [], 0.5)
                 if not rlist:
                     continue
@@ -1081,16 +1143,30 @@ class DJLiviApp:
 
                 # --- Buscador activo ---
                 if self.search_active:
-                    if ch in ('\x7f', '\x08'):
+                    if ch == '\t':
+                        self.cycle_scope()
+                    elif ch in ('\x7f', '\x08'):
                         self.search_query = self.search_query[:-1]
                         self.update_search()
                     elif ch in ('\r', '\n'):
                         self.commit_search()
                     elif ch == '\x1b':
-                        self._read_escape_seq()
-                        self.cancel_transient()
+                        seq = self._read_escape_seq()
+                        if seq == '[A':
+                            self.search_sel = max(0, self.search_sel - 1)
+                        elif seq == '[B':
+                            self.search_sel = min(max(0, len(self.search_results) - 1),
+                                                  self.search_sel + 1)
+                        elif seq == '[5~':
+                            self.search_sel = max(0, self.search_sel - 8)
+                        elif seq == '[6~':
+                            self.search_sel = min(max(0, len(self.search_results) - 1),
+                                                  self.search_sel + 8)
+                        else:
+                            self.cancel_transient()
                     elif ch.isprintable():
                         self.search_query += ch
+                        self.search_sel = 0
                         self.update_search()
                     continue
 
@@ -1101,6 +1177,9 @@ class DJLiviApp:
                     continue
 
                 # --- Teclas de modo ---
+                if ch == '\t':
+                    self.cycle_scope()
+                    continue
                 if ch in ('e', 'E', 'b', 'B'):
                     if self.mode == 'browse':
                         self.mode = 'main'
@@ -1113,10 +1192,9 @@ class DJLiviApp:
                 elif ch == '/':
                     self.search_active = True
                     self.search_query = ''
+                    self.search_sel = 0
                     self.update_search()
                     self.mode = 'main'
-                elif ch in ('[', ']'):
-                    self._page_folders(-1 if ch == '[' else 1)
                 elif ch == '\x1b':
                     seq = self._read_escape_seq()
                     if not seq:
@@ -1147,10 +1225,6 @@ class DJLiviApp:
                             self.advance_track()
                         elif seq == '[B':
                             self.previous_track()
-                        elif seq == '[5~':
-                            self._page_folders(-1)
-                        elif seq == '[6~':
-                            self._page_folders(1)
                 elif self.mode == 'browse':
                     if ch in ('\r', '\n'):
                         self.browse_play()
@@ -1166,22 +1240,34 @@ class DJLiviApp:
                         self.mixer.toggle_pause()
                     elif ch in ('n', 'N'):
                         self.advance_track()
-                    elif ch in ('b', 'B', 'r', 'R'):
+                    elif ch in ('b', 'B'):
                         self.previous_track()
+                    elif ch in ('r', 'R'):
+                        self.play_random(whole_folder=(ch == 'R'))
+                    elif ch in ('i', 'I'):
+                        self.set_scope('interno')
+                    elif ch in ('u', 'U'):
+                        self.set_scope('externo')
+                    elif ch in ('g', 'G'):
+                        self.set_scope('todas')
                     elif ch in ('s', 'S'):
                         self.toggle_shuffle()
                     elif ch in ('v', 'V'):
                         self.toggle_voice()
                     elif ch in ('x', 'X'):
                         self.cycle_crossfade()
-                    elif ch in ('f', 'F'):
+                    elif ch == 'f':
                         self.toggle_favorite()
+                    elif ch == 'F':
+                        self.play_favorites()
+                    elif ch in ('d', 'D'):
+                        self.cycle_sleep_timer()
                     elif ch in ('t', 'T'):
-                        self.current_queue = list(self.all_tracks)
+                        self.current_queue = list(self._scoped_tracks())
                         if self.shuffle_mode:
                             random.shuffle(self.current_queue)
                         self.queue_index = 0
-                        self.context_name = "Todo el dispositivo"
+                        self.context_name = f"Todo ({self.scope})"
                         self.play_current_track(trigger_speech=False)
                     elif ch in ('a', 'A'):
                         self.build_auto_queue(minutes=45, mood=self.mood)
@@ -1194,13 +1280,6 @@ class DJLiviApp:
                         self.seek_seconds(10)
                     elif ch in (',', '<'):
                         self.seek_seconds(-10)
-                    elif ch.isdigit():
-                        self.folder_input = (self.folder_input + ch)[-3:]
-                    elif ch in ('\r', '\n'):
-                        if self.folder_input:
-                            idx = int(self.folder_input) - 1
-                            self.folder_input = ''
-                            self.play_folder_by_index(idx)
                     elif ch in ('q', 'Q'):
                         self.running = False
                         break
