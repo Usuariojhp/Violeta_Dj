@@ -21,7 +21,7 @@ Tests: `python3 -m pytest tests/ -q`
 | --- | --- |
 | `music_scanner.py` | Escanea el dispositivo y arma `all_tracks` + `folder_map`. Parsea "Artista - Titulo". Cache TTL en `.library_cache.json`. |
 | `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, normalizacion y ducking de voz. |
-| `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. |
+| `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. Voz Edge-TTS (configurable) y Piper offline. |
 | `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. Lee `.env`. |
 | `dotenv_lite.py` | Carga `.env` sin dependencias (sustituye a python-dotenv). |
 | `track_intel.py` | Metadatos (mutagen), BPM/key opcional (librosa), cache en ~/.cache/violeta. |
@@ -63,6 +63,9 @@ Tests: `python3 -m pytest tests/ -q`
 | `DJ_BRAIN_TIMEOUT` | `12` | segundos por llamada al LLM (alias: `VIOLETA_BRAIN_TIMEOUT`) |
 | `DJ_BRAIN_DEBUG` | - | imprime por que cayo al fallback (alias: `VIOLETA_BRAIN_DEBUG`) |
 | `VIOLETA_API_URL` | `http://127.0.0.1:5000` | destino del servidor MCP |
+| `DJ_TTS_VOICE` | `es-MX-DaliaNeural` | voz Edge-TTS de la locutora |
+| `DJ_TTS_RATE` | `+0%` | ritmo de la voz (`+8%` estilo radio) |
+| `DJ_TTS_TIMEOUT` | `6` | segundos antes de caer a Piper |
 
 ## MCP / agente
 

@@ -13,13 +13,29 @@ import tempfile
 from dj_brain import get_brain
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_VOICE = "es-MX-DaliaNeural"
+DEFAULT_VOICE = os.environ.get("DJ_TTS_VOICE") or \
+    os.environ.get("VIOLETA_TTS_VOICE") or "es-MX-DaliaNeural"
 PIPER_MODEL = os.path.join(SCRIPT_DIR, "voices", "es_ES-sharvard-medium.onnx")
 PIPER_CONFIG = os.path.join(SCRIPT_DIR, "voices", "es_ES-sharvard-medium.onnx.json")
+
+
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+# Edge-TTS tarda 1.5-3 s por linea; si se pasa del limite cae a Piper.
+TTS_TIMEOUT = _env_float("DJ_TTS_TIMEOUT", 6.0)
+# Ritmo de la voz: "+8%" suena mas de radio, "-5%" mas pausado.
+TTS_RATE = os.environ.get("DJ_TTS_RATE") or "+0%"
+
 
 class DJCommentator:
     def __init__(self, voice=DEFAULT_VOICE, cache_dir=None, force_offline=False):
         self.voice = voice
+        self.rate = TTS_RATE
         self.cache_dir = cache_dir or os.path.join(tempfile.gettempdir(), "dj_livi_audio")
         self.force_offline = force_offline
         os.makedirs(self.cache_dir, exist_ok=True)
@@ -100,7 +116,7 @@ class DJCommentator:
 
     async def _synthesize_edge(self, text, output_path):
         import edge_tts
-        communicate = edge_tts.Communicate(text, self.voice)
+        communicate = edge_tts.Communicate(text, self.voice, rate=self.rate)
         await communicate.save(output_path)
         return output_path
 
@@ -112,7 +128,7 @@ class DJCommentator:
             return self.synthesize_offline_piper(text, wav_path)
 
         try:
-            asyncio.run(asyncio.wait_for(self._synthesize_edge(text, mp3_path), timeout=3.5))
+            asyncio.run(asyncio.wait_for(self._synthesize_edge(text, mp3_path), timeout=TTS_TIMEOUT))
             return mp3_path
         except Exception:
             if self.piper_voice:

@@ -101,6 +101,35 @@ El `.env` se lee solo al arrancar, sin exportar variables. Los nombres viejos
 
 Sin keys el reproductor funciona igual (locuciones por plantillas + Piper).
 
+### La voz de Violeta
+
+Por defecto habla con **Edge-TTS** (Microsoft, gratis, sin key) usando
+`es-MX-DaliaNeural`. Se puede cambiar sin tocar código:
+
+| Variable | Default | Para qué |
+| --- | --- | --- |
+| `DJ_TTS_VOICE` | `es-MX-DaliaNeural` | voz de la locutora |
+| `DJ_TTS_RATE` | `+0%` | ritmo; `+8%` suena más de radio |
+| `DJ_TTS_TIMEOUT` | `6` | segundos antes de caer a Piper offline |
+
+Voces en español probadas (`pip install -U "edge-tts>=7.4"`; con versiones
+viejas Microsoft devuelve 403 y todo cae a Piper):
+
+| Voz | Acento |
+| --- | --- |
+| `es-MX-DaliaNeural` | México, femenina (default) |
+| `es-ES-ElviraNeural` | España, femenina |
+| `es-AR-ElenaNeural` | Argentina, femenina |
+| `es-CO-SalomeNeural` | Colombia, femenina |
+| `es-PE-CamilaNeural` | Perú, femenina |
+| `es-US-PalomaNeural` | EE. UU. latino, femenina |
+| `es-MX-JorgeNeural` / `es-ES-AlvaroNeural` | masculinas |
+
+Hay muestras listas para escuchar en `voices/samples/` (misma frase, normal y
+`_rapido`), por ejemplo: `mpv voices/samples/Dalia_Mexico.mp3`.
+
+Si no hay internet, usa **Piper** local con `voices/es_ES-sharvard-medium.onnx`.
+
 Extras: `pip install -e '.[audio]'` (BPM/key reales), `pip install -e '.[voz]'` (comandos por voz), `pip install -e '.[dev]'` (tests).
 
 ### Control por agente (opencode / Claude Code)
