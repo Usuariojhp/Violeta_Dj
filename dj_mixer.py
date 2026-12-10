@@ -7,12 +7,22 @@ Mejoras: volumen maestro, lock de crossfade (evita peleas de volumen) y
 timeout de seguridad en el ducking de la voz.
 """
 import os
+import math
 import time
 import json
 import socket
 import tempfile
 import subprocess
 import threading
+
+
+def crossfade_gains(pct):
+    """Curvas equal-power: la suma de potencias se mantiene constante.
+
+    Evita el hueco de ~3 dB que produce un fundido lineal al 50%.
+    """
+    pct = max(0.0, min(1.0, float(pct)))
+    return math.cos(pct * math.pi / 2), math.sin(pct * math.pi / 2)
 
 class MPVDeck:
     def __init__(self, name, socket_path):
@@ -216,19 +226,26 @@ class DJMixer:
         new_deck.load(filepath)
         self.active_deck = new_deck
 
+        # Sin crossfade: cambio instantaneo (el atajo X puede dejarlo en 0 s).
+        if crossfade_sec <= 0:
+            new_deck.set_volume(self._level(1.0))
+            with self.fade_lock:
+                if token == self.fade_token:
+                    old_deck.stop()
+            return
+
         # Crossfade en hilo para no bloquear el loop principal
         def do_crossfade():
-            steps = 20
-            delay = max(0.05, crossfade_sec / steps)
+            steps = max(10, int(crossfade_sec * 10))  # un paso cada ~100 ms
+            delay = max(0.02, crossfade_sec / steps)
             for i in range(1, steps + 1):
                 with self.fade_lock:
                     # Si llegó un nuevo crossfade, cedemos el control de los decks
                     if token != self.fade_token:
                         return
-                    fade_out = self._level(1.0 - (i / steps))
-                    fade_in = self._level(i / steps)
-                    old_deck.set_volume(fade_out)
-                    new_deck.set_volume(fade_in)
+                    out_pct, in_pct = crossfade_gains(i / steps)
+                    old_deck.set_volume(self._level(out_pct))
+                    new_deck.set_volume(self._level(in_pct))
                 time.sleep(delay)
             with self.fade_lock:
                 if token == self.fade_token:

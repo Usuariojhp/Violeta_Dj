@@ -12,7 +12,7 @@ Reproductor de audio inteligente para **Linux** y **Android (Termux)** con arqui
 ## Características
 
 * **Detección total del almacenamiento:** escaneo recursivo de `/sdcard`, `~/Música`, `~/Descargas`, etc., omitiendo rutas de sistema. Caché del índice (`.library_cache.json`) con TTL y `--rescan` para forzar actualización.
-* **Crossfade continuo real:** doble consola MPV para transiciones sin silencios.
+* **Crossfade continuo real:** doble consola MPV para transiciones sin silencios, con curvas equal-power (sin bache de volumen) y cambio instantaneo si se pone en 0 s.
 * **Avance automático ágil:** el salto de canción a canción usa un crossfade corto (~3 s) para que la siguiente llegue al máximo justo al terminar la anterior.
 * **Navegación por carpetas o canción individual**, búsqueda por ámbito (todas / interno / externo), pista o carpeta al azar, radio infinita, temporizador de sueño, cola/historial y letras `.lrc` en la terminal.
 * **Favoritos, volumen maestro y crossfade configurables**, persistentes entre sesiones.
