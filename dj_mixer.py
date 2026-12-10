@@ -15,6 +15,9 @@ import tempfile
 import subprocess
 import threading
 
+import beatdetect
+import loudness
+
 
 def crossfade_gains(pct):
     """Curvas equal-power: la suma de potencias se mantiene constante.
@@ -33,6 +36,12 @@ class MPVDeck:
         self.lock = threading.Lock()
         self.current_file = None
         self.target_volume = 100
+        self.gain_db = 0.0
+        self.pct = 0.0
+        self.speed = 1.0
+        self.track_info = None
+        self._rid = 0
+        self._buf = b""
 
     def start(self):
         if os.path.exists(self.socket_path):
@@ -65,23 +74,36 @@ class MPVDeck:
         raise RuntimeError(f"No se pudo conectar al IPC de {self.name} en {self.socket_path}")
 
     def send_command(self, cmd_list):
+        """Envia un comando y espera su respuesta.
+
+        mpv puede intercalar eventos (audio-reconfig, etc.); se descartan
+        leyendo por request_id para no desincronizar el socket.
+        """
         with self.lock:
             if not self.sock:
                 return None
             try:
-                msg = (json.dumps({"command": cmd_list}) + "\n").encode('utf-8')
+                self._rid += 1
+                rid = self._rid
+                msg = (json.dumps({"command": cmd_list, "request_id": rid})
+                       + "\n").encode("utf-8")
                 self.sock.sendall(msg)
-
-                # Leer respuesta
-                data = b""
-                while b"\n" not in data:
-                    chunk = self.sock.recv(4096)
-                    if not chunk:
-                        break
-                    data += chunk
-                line = data.decode('utf-8', errors='ignore').split('\n')[0]
-                if line:
-                    return json.loads(line)
+                while True:
+                    while b"\n" not in self._buf:
+                        chunk = self.sock.recv(65536)
+                        if not chunk:
+                            return None
+                        self._buf += chunk
+                    line, self._buf = self._buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line)
+                    except ValueError:
+                        continue
+                    if payload.get("request_id") == rid:
+                        return payload
+                    # Evento o respuesta vieja: ignorar.
             except Exception:
                 return None
         return None
@@ -95,12 +117,17 @@ class MPVDeck:
     def set_property(self, prop_name, value):
         return self.send_command(["set_property", prop_name, value])
 
-    def load(self, filepath, start_paused=False):
+    def load(self, filepath, start_paused=False, start=0.0):
         self.current_file = filepath
+        opts = []
+        if start and start > 0.05:
+            opts.append("start=%.3f" % float(start))
         if start_paused:
-            self.send_command(["loadfile", filepath, "replace", "pause=yes"])
-        else:
-            self.send_command(["loadfile", filepath, "replace"])
+            opts.append("pause=yes")
+        cmd = ["loadfile", filepath, "replace", "-1"]
+        if opts:
+            cmd.append(",".join(opts))
+        self.send_command(cmd)
 
     def stop(self):
         self.send_command(["stop"])
@@ -130,6 +157,27 @@ class MPVDeck:
     def set_volume(self, vol):
         vol = max(0.0, min(150.0, float(vol)))
         self.set_property("volume", vol)
+
+    def set_speed(self, value):
+        """Velocidad de reproduccion (1.0 = normal). Para beatmatch."""
+        with self.lock:
+            if not self.sock:
+                self.speed = float(value)
+                return None
+        try:
+            value = max(0.5, min(2.0, float(value)))
+        except (TypeError, ValueError):
+            return None
+        self.speed = value
+        return self.set_property("speed", value)
+
+    def set_bass_cut(self, db=0.0):
+        """Atenua los graves del deck (bass swap). db>=0 limpia el filtro."""
+        if db is not None and db < -0.1:
+            graph = "lavfi=[bass=g=%.1f]" % float(db)
+        else:
+            graph = ""
+        return self.send_command(["af", "set", graph])
 
     def ramp_volume(self, target_vol, duration_sec=1.5, steps=15):
         """Sube o baja suavemente el volumen."""
@@ -177,6 +225,8 @@ class DJMixer:
         self.master_volume = 100.0
         self.fade_token = 0
         self.fade_lock = threading.Lock()
+        # fade: solo equal-power | bass: fade + bass swap | beat: + beatmatch
+        self.mix_mode = 'beat'
 
     def start(self):
         self.deck_a.start()
@@ -192,25 +242,123 @@ class DJMixer:
     def get_next_deck(self):
         return self.deck_b if self.active_deck == self.deck_a else self.deck_a
 
-    def _level(self, pct):
-        """Convierte un porcentaje (0-1) a volumen absoluto del deck según el volumen maestro."""
-        return max(0.0, min(150.0, self.master_volume * max(0.0, min(1.0, pct))))
+    @property
+    def bass_enabled(self):
+        return self.mix_mode in ('bass', 'beat')
+
+    @property
+    def beat_enabled(self):
+        return self.mix_mode == 'beat'
+
+    def _level(self, pct, deck=None):
+        """Volumen absoluto del deck: maestro x pct x ganancia de normalizacion."""
+        pct = max(0.0, min(1.0, pct))
+        gain = getattr(deck, 'gain_db', 0.0) if deck is not None else 0.0
+        try:
+            factor = 10.0 ** (float(gain) / 20.0)
+        except (TypeError, ValueError):
+            factor = 1.0
+        return max(0.0, min(150.0, self.master_volume * pct * factor))
+
+    def _apply(self, deck, pct):
+        if deck is None:
+            return
+        deck.pct = max(0.0, min(1.0, pct))
+        deck.set_volume(self._level(deck.pct, deck))
 
     def set_master_volume(self, vol):
         self.master_volume = max(0.0, min(150.0, float(vol)))
-        if self.active_deck and not self.active_deck.is_idle():
-            self.active_deck.set_volume(self.master_volume)
+        for deck in (self.deck_a, self.deck_b):
+            if deck.is_idle():
+                continue
+            self._apply(deck, deck.pct)
+
+    def set_volume(self, vol):
+        """Compatibilidad con comandos de voz: volumen maestro absoluto."""
+        self.set_master_volume(vol)
+
+    def _attach_gain(self, deck, filepath):
+        """Aplica la normalizacion cacheada; si falta, la mide en segundo plano."""
+        cached = loudness.cached_gain_db(filepath)
+        deck.gain_db = cached if cached is not None else 0.0
+        if cached is not None:
+            return
+
+        def work():
+            measured = loudness.gain_db(filepath)
+            if measured is None:
+                return
+            with self.fade_lock:
+                if deck.current_file != filepath:
+                    return
+                deck.gain_db = measured
+                pct = deck.pct
+            # Rampa corta: evita el salto audible si la medicion llega tarde.
+            deck.ramp_volume(self._level(pct, deck), duration_sec=0.6, steps=6)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def sync_plan(self, old_deck, new_path):
+        """Ratio de velocidad y segundo de entrada para beatmatch.
+
+        Si falta BPM o el ratio se va de +-6%, devuelve (1.0, 0.0) y se hace
+        un fade normal.
+        """
+        if not self.beat_enabled or old_deck is None or not old_deck.track_info:
+            return 1.0, 0.0
+        old_path = old_deck.track_info.get('path')
+        old_beat = beatdetect.peek(old_path) if old_path else None
+        new_beat = beatdetect.peek(new_path) if new_path else None
+        if not old_beat or not new_beat:
+            return 1.0, 0.0
+        try:
+            old_bpm = float(old_beat.get('bpm'))
+            new_bpm = float(new_beat.get('bpm'))
+        except (TypeError, ValueError):
+            return 1.0, 0.0
+        if old_bpm <= 0 or new_bpm <= 0:
+            return 1.0, 0.0
+        old_speed = float(getattr(old_deck, 'speed', 1.0) or 1.0)
+        ratio = (old_bpm * old_speed) / new_bpm
+        if ratio < 0.94 or ratio > 1.06:
+            return 1.0, 0.0
+        if abs(ratio - 1.0) < 0.003:
+            ratio = 1.0
+        start = 0.0
+        try:
+            old_pos = old_deck.get_time_pos()
+            old_off = float(old_beat.get('offset') or 0.0)
+            new_off = float(new_beat.get('offset') or 0.0)
+            old_interval = 60.0 / (old_bpm * old_speed)
+            new_interval = 60.0 / new_bpm
+            # Referencia de fase cerca del inicio: cualquier beat sirve, el
+            # grid es periodico. Asi no saltamos 30 s de intro.
+            old_ref = old_off % old_interval
+            new_ref = new_off % new_interval
+            phase = ((old_pos - old_ref) % old_interval) / old_interval
+            start = new_ref + phase * new_interval
+            if start > 4.0:
+                start = 0.0
+        except Exception:
+            start = 0.0
+        return ratio, start
 
     def play_track(self, track_info, crossfade_sec=4.0):
         """Reproduce una pista. Si ya hay una sonando, hace crossfade suave."""
         filepath = track_info['path']
         self.current_track = track_info
+        beatdetect.prefetch(filepath)
 
-        # Si no hay música sonando, arrancar directo
+        # Si no hay musica sonando, arrancar directo
         if not self.active_deck or self.active_deck.is_idle():
-            self.active_deck = self.deck_a
-            self.active_deck.set_volume(self._level(1.0))
-            self.active_deck.load(filepath)
+            deck = self.deck_a
+            self.active_deck = deck
+            deck.track_info = track_info
+            deck.set_speed(1.0)
+            deck.set_bass_cut(0.0)
+            self._attach_gain(deck, filepath)
+            self._apply(deck, 1.0)
+            deck.load(filepath)
             return
 
         old_deck = self.active_deck
@@ -221,38 +369,70 @@ class DJMixer:
             self.fade_token += 1
             token = self.fade_token
 
-        # Iniciar nueva pista con volumen 0
-        new_deck.set_volume(self._level(0))
-        new_deck.load(filepath)
+        ratio, start = (1.0, 0.0)
+        if crossfade_sec > 0:
+            ratio, start = self.sync_plan(old_deck, filepath)
+
+        new_deck.track_info = track_info
+        new_deck.set_speed(ratio)
+        new_deck.set_bass_cut(-18.0 if self.bass_enabled else 0.0)
+        old_deck.set_bass_cut(0.0)
+        self._attach_gain(new_deck, filepath)
+        self._apply(new_deck, 0.0)
+        new_deck.load(filepath, start=start)
         self.active_deck = new_deck
 
         # Sin crossfade: cambio instantaneo (el atajo X puede dejarlo en 0 s).
         if crossfade_sec <= 0:
-            new_deck.set_volume(self._level(1.0))
+            self._apply(new_deck, 1.0)
             with self.fade_lock:
                 if token == self.fade_token:
                     old_deck.stop()
+                    old_deck.set_speed(1.0)
+                    old_deck.set_bass_cut(0.0)
             return
 
         # Crossfade en hilo para no bloquear el loop principal
+        old_start = max(0.0, min(1.0, getattr(old_deck, 'pct', 1.0)))
+
         def do_crossfade():
             steps = max(10, int(crossfade_sec * 10))  # un paso cada ~100 ms
             delay = max(0.02, crossfade_sec / steps)
+            swapped = False
             for i in range(1, steps + 1):
                 with self.fade_lock:
-                    # Si llegó un nuevo crossfade, cedemos el control de los decks
+                    # Si llego un nuevo crossfade, cedemos el control de los decks
                     if token != self.fade_token:
                         return
                     out_pct, in_pct = crossfade_gains(i / steps)
-                    old_deck.set_volume(self._level(out_pct))
-                    new_deck.set_volume(self._level(in_pct))
+                    self._apply(old_deck, old_start * out_pct)
+                    self._apply(new_deck, in_pct)
+                    if self.bass_enabled and not swapped and i * 2 >= steps:
+                        # Bass swap: los graves pasan del saliente al entrante.
+                        old_deck.set_bass_cut(-18.0)
+                        new_deck.set_bass_cut(0.0)
+                        swapped = True
                 time.sleep(delay)
             with self.fade_lock:
-                if token == self.fade_token:
-                    old_deck.stop()
+                if token != self.fade_token:
+                    return
+                old_deck.stop()
+                old_deck.set_speed(1.0)
+                old_deck.set_bass_cut(0.0)
+            if abs(ratio - 1.0) > 0.002:
+                self._settle_speed(new_deck, ratio, token)
 
         t = threading.Thread(target=do_crossfade, daemon=True)
         t.start()
+
+    def _settle_speed(self, deck, from_ratio, token, steps=12):
+        """Devuelve el tempo natural tras el mix, suavemente (~1.2 s)."""
+        for i in range(1, steps + 1):
+            with self.fade_lock:
+                if token != self.fade_token:
+                    return
+                deck.set_speed(from_ratio + (1.0 - from_ratio) * i / steps)
+            time.sleep(0.1)
 
     def play_voice_with_ducking(self, voice_audio_path, duck_pct=0.20, duck_time=0.4, max_wait=30.0):
         """Baja la música suavemente (ducking), habla Livi, y restaura la música."""
@@ -261,7 +441,7 @@ class DJMixer:
         try:
             # 1. Ducking suave de la música activa
             if active and not active.is_idle():
-                active.ramp_volume(self._level(duck_pct), duration_sec=duck_time, steps=8)
+                active.ramp_volume(self._level(duck_pct, active), duration_sec=duck_time, steps=8)
 
             # 2. Reproducir voz en el Voice Deck
             self.deck_voice.set_volume(self._level(1.0))
@@ -277,7 +457,7 @@ class DJMixer:
         finally:
             # 4. Restaurar música activa a volumen pleno SIEMPRE
             if active and not active.is_idle():
-                active.ramp_volume(self._level(1.0), duration_sec=duck_time, steps=8)
+                active.ramp_volume(self._level(1.0, active), duration_sec=duck_time, steps=8)
             self.deck_voice.stop()
             self.ducking_active = False
 

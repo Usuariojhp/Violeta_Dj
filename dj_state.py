@@ -17,6 +17,7 @@ DEFAULTS = {
     'last_pos': 0.0,
     'last_context': 'Todo el dispositivo',
     'crossfade_sec': 3.0,
+    'mix_mode': 'beat',
     'volume': 100,
     'voice_enabled': True,
 }

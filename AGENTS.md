@@ -20,11 +20,13 @@ Tests: `python3 -m pytest tests/ -q`
 | Archivo | Rol |
 | --- | --- |
 | `music_scanner.py` | Escanea el dispositivo y arma `all_tracks` + `folder_map`. Parsea "Artista - Titulo". Cache TTL en `.library_cache.json`. |
-| `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade, ducking de voz, volumen 0-150, crossfade configurable. |
+| `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, normalizacion y ducking de voz. |
 | `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. |
 | `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. |
 | `track_intel.py` | Metadatos (mutagen), BPM/key opcional (librosa), cache en ~/.cache/violeta. |
 | `lyrics_lrc.py` | Lee letras `.lrc` junto al audio y resuelve la linea activa por segundo. |
+| `loudness.py` | Normalizacion de volumen por pista (ffmpeg + cache en ~/.cache/violeta). |
+| `beatdetect.py` | BPM y primer beat (librosa o numpy+ffmpeg) para el beatmatch, con cache. |
 | `set_engine.py` | Auto-DJ: mezcla armonica (Camelot), curva de energia por mood, variedad. |
 | `voice_command.py` | Comandos por voz: mic -> STT (Groq whisper). Opcional. |
 | `web_dj.py` | API HTTP stdlib (`/api/*`) + UI web embebida (PWA, caratulas, letras, favoritos, Telegram). |

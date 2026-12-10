@@ -26,6 +26,7 @@ from set_engine import build_set, next_mood, normalize_mood, DEFAULT_MOOD
 from track_intel import enrich_tracks
 from voice_command import get_voice
 from lyrics_lrc import load_lrc, line_at
+import beatdetect
 
 # ------------------------------------------------------------------ color --
 # Deteccion automatica de nivel de color:
@@ -203,6 +204,9 @@ class DJLiviApp:
         self.rescan = rescan
         self.state = DjState()
         self.mixer = DJMixer()
+        mix_mode = self.state['mix_mode']
+        self.mix_mode = mix_mode if mix_mode in ('fade', 'bass', 'beat') else 'beat'
+        self.mixer.mix_mode = self.mix_mode
         self.commentator = DJCommentator(force_offline=force_offline)
         self.all_tracks = []
         self.folder_map = {}
@@ -440,9 +444,12 @@ class DJLiviApp:
         scope_c = C_GRAY if self.scope == 'todas' else C_VIOLET
         tail = [C_LABEL + 'ámbito ' + scope_c + self._scope_label() + C_RESET]
         xf = f"{self.crossfade_sec:.1f}s" if self.crossfade_sec > 0 else 'off'
+        mix_colors = {'fade': C_GRAY, 'bass': C_CYAN, 'beat': C_VIOLET}
         extras = [
             state_bit('shuffle', self.shuffle_mode),
             state_bit('radio', self.radio_mode, C_VIOLET),
+            C_LABEL + 'mix ' + mix_colors.get(self.mix_mode, C_GRAY) +
+            self.mix_mode + C_RESET,
             state_bit('voz', self.voice_enabled),
         ]
         if self.mood:
@@ -472,6 +479,7 @@ class DJLiviApp:
             f"{C_BOLD}S{C_RESET} shuffle",
             f"{C_BOLD}f{C_RESET} favorito · {C_BOLD}F{C_RESET} solo favoritos",
             f"{C_BOLD}p{C_RESET} radio infinita · {C_BOLD}d{C_RESET} dormir",
+            f"{C_BOLD}k{C_RESET} mezcla: fade / bass / beat",
             f"{C_BOLD}X{C_RESET} crossfade",
         ]
         right = [
@@ -723,10 +731,13 @@ class DJLiviApp:
         self._prefetch_next_announce()
 
     def _prefetch_next_announce(self):
-        """Pre-genera la voz de la siguiente cancion mientras suena la actual."""
-        if not self.voice_enabled or not self.current_queue:
+        """Pre-genera voz y BPM de la siguiente cancion mientras suena la actual."""
+        if not self.current_queue:
             return
         upcoming = self.current_queue[(self.queue_index + 1) % len(self.current_queue)]
+        beatdetect.prefetch(upcoming.get('path'))
+        if not self.voice_enabled:
+            return
 
         def gen():
             try:
@@ -1044,6 +1055,20 @@ class DJLiviApp:
         self.play_current_track(trigger_speech=False)
         return True
 
+    MIX_MODES = ('fade', 'bass', 'beat')
+
+    def cycle_mix_mode(self):
+        """Cicla fade simple -> bass swap -> beatmatch (con bass swap)."""
+        try:
+            i = self.MIX_MODES.index(self.mix_mode)
+        except ValueError:
+            i = -1
+        self.mix_mode = self.MIX_MODES[(i + 1) % len(self.MIX_MODES)]
+        self.mixer.mix_mode = self.mix_mode
+        self.state['mix_mode'] = self.mix_mode
+        self.state.save()
+        self.status_msg = f"Mezcla: {self.mix_mode}"
+
     def cycle_mood(self):
         """Cambia al mood siguiente y rearma la cola automáticamente."""
         self.mood = next_mood(self.mood)
@@ -1332,6 +1357,8 @@ class DJLiviApp:
                         self.radio_mode = not self.radio_mode
                         self.status_msg = ("Radio infinita: ON" if self.radio_mode
                                            else "Radio infinita: OFF")
+                    elif ch in ('k', 'K'):
+                        self.cycle_mix_mode()
                     elif ch in ('t', 'T'):
                         self.current_queue = list(self._scoped_tracks())
                         if self.shuffle_mode:

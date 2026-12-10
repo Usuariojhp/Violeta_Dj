@@ -25,6 +25,7 @@ from dj_brain import get_brain
 from set_engine import build_set, next_mood, normalize_mood, DEFAULT_MOOD
 from track_intel import enrich_tracks
 from voice_command import get_voice
+import beatdetect
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 COVERS_DIR = os.path.join(SCRIPT_DIR, 'covers')
@@ -1444,6 +1445,8 @@ class DJLiviController:
         self.rescan = rescan
         self.state = DjState()
         self.mixer = DJMixer()
+        mix_mode = self.state['mix_mode']
+        self.mixer.mix_mode = mix_mode if mix_mode in ('fade', 'bass', 'beat') else 'beat'
         self.commentator = DJCommentator(force_offline=force_offline)
         self.brain = get_brain()
         self.voice = get_voice()
@@ -1601,6 +1604,15 @@ class DJLiviController:
             self.status_msg = "Reproduciendo"
         threading.Thread(target=folder_play, daemon=True).start()
 
+    def _prefetch_beats_next(self):
+        """Deja el BPM de la proxima pista listo para el beatmatch."""
+        with self.lock:
+            if not self.current_queue:
+                return
+            idx = (self.queue_index + 1) % len(self.current_queue)
+            path = self.current_queue[idx].get('path')
+        beatdetect.prefetch(path)
+
     def play_single_track(self, track_id):
         with self.lock:
             target = None
@@ -1618,6 +1630,7 @@ class DJLiviController:
 
         self.mixer.play_track(target, crossfade_sec=self.crossfade_sec)
         self.status_msg = f"{target.get('title') or target.get('filename')}"
+        self._prefetch_beats_next()
 
     def play_all(self):
         with self.lock:
@@ -1705,6 +1718,7 @@ class DJLiviController:
         crossfade = min(self.crossfade_sec, 3.0) if quick else self.crossfade_sec
         self.mixer.play_track(next_track, crossfade_sec=crossfade)
         self.status_msg = f"{next_track.get('title') or next_track.get('filename')}"
+        self._prefetch_beats_next()
 
     def previous_track(self):
         status = self.mixer.get_status()

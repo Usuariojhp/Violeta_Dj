@@ -199,6 +199,7 @@ El bot (sesión `tg_bot`) también controla el reproductor. Requiere que el DJ e
 | `r` | Pista al azar dentro del ámbito |
 | `R` | Carpeta al azar dentro del ámbito |
 | `p` | Radio infinita on/off (sigue con pistas parecidas) |
+| `k` | Mezcla: `fade` > `bass` > `beat` (bass swap + beatmatch) |
 | `d` | Temporizador de sueño (15 / 30 / 45 / 60 / 90 min / off) |
 | `Tab` | Cambiar ámbito: todas > interno > externo |
 | `i` / `u` / `g` | Ámbito interno / externo / todas |
@@ -226,16 +227,43 @@ sincronizada en el panel de reproducción.
 
 ---
 
+## Crossfade, bass swap y beatmatch
+
+El mixer usa dos decks MPV reales, así que hay solapamiento de audio entre
+pistas (nunca silencio). El modo se cambia con `k` y se guarda en
+`dj_state.json`:
+
+| Modo | Qué hace |
+| :--- | :--- |
+| `fade` | Crossfade equal-power (cos/sin), sin bache de volumen. |
+| `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
+| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±6 %) y la hace entrar en un beat alineado con la que sale. Tras el mix devuelve el tempo natural en ~1,2 s. |
+
+El **volumen se normaliza por pista** (RMS medido en 4 ventanas, mediana):
+los archivos más fuertes bajan y los más suaves suben hasta ±12/+3 dB,
+con una rampa corta para que no se note el ajuste. La medición se hace en
+segundo plano y queda cacheada.
+
+El BPM se detecta con **librosa** si está instalado; si no, se estima con
+numpy + ffmpeg. Si ninguno está disponible (Termux mínimo), el modo `beat`
+cae automáticamente a `bass`. La primera vez que suena una pista puede no
+tener BPM todavía; a partir de la siguiente transición ya está cacheado
+(el terminal preanaliza la próxima).
+
+---
+
 ## Persistencia y datos (dentro de `violeta/`)
 
 | Elemento | Contenido |
 | :--- | :--- |
-| `dj_state.json` | Favoritos, shuffle, crossfade, volumen, última pista + posición. |
+| `dj_state.json` | Favoritos, shuffle, crossfade, modo de mezcla, volumen, última pista + posición. |
 | `.library_cache.json` | Índice del escaneo (TTL). |
 | `covers/` | Carátulas extraídas (servidas por `/api/cover`). |
 | `lyrics/` | Letras LRC cacheadas por `_lyrics_for`. |
 | `pwa_icons/` | Iconos de la PWA. |
 | `voices/` | Voces Piper locales (modo offline). |
+| `~/.cache/violeta/gain.json` | Ganancia de normalización medida por pista. |
+| `~/.cache/violeta/beats.json` | BPM y primer beat detectados por pista. |
 
 ---
 
@@ -243,6 +271,7 @@ sincronizada en el panel de reproducción.
 
 * El avance **automático** entre canciones usa un crossfade corto de máximo **3 s** para que no sientas el cambio lento; el crossfade largo (configurado con `X` o en web) aplica a saltos manuales.
 * La voz de la **siguiente** canción se sintetiza en segundo plano mientras suena la actual (`_prefetch_next_announce`) y se reutiliza al avanzar, evitando esperas por red.
+* El BPM de la próxima pista también se preanaliza en segundo plano, así el beatmatch está listo sin bloquear el audio.
 * Las letras se buscan bajo demanda y quedan cacheadas.
 * El Auto-DJ rearma la cola automáticamente cuando se termina el set (si `auto_dj=True` y hay mood activo).
 
