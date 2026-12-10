@@ -285,6 +285,10 @@ Cuando Violeta habla, **baja los dos decks al 15 %** (≈ -16 dB) y sube la voz 
 10 % sobre el volumen maestro, así se entiende incluso si hay un crossfade en
 curso. Al terminar, la música vuelve suavemente a su nivel.
 
+El volumen maestro va de **0 a 150** (el deslizador de la web). Por encima de
+100 cada deck pasa por un **limitador suave** (`alimiter`), así subir el
+volumen no recorta la señal con distorsión.
+
 El **volumen se normaliza por pista con LUFS** (EBU R128, `ebur128` de
 ffmpeg), igual que Spotify: objetivo `-14 LUFS`, topes de `-14` a `+6 dB` y
 sin pasar el pico real a `-1 dBFS` (evita clipping). La medición se hace en

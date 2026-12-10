@@ -99,6 +99,7 @@ class MPVDeck:
             '--no-video',
             '--no-terminal',
             '--volume=100',
+            '--volume-max=150',
             f'--input-ipc-server={self.socket_path}'
         ]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -214,13 +215,20 @@ class MPVDeck:
         self.speed = value
         return self.set_property("speed", value)
 
+    # Proteccion de picos cuando el maestro pasa de 100 (evita clipping duro).
+    LIMITER = "alimiter=limit=0.98:attack=5:release=50"
+
     def set_bass_cut(self, db=0.0):
-        """Atenua los graves del deck (bass swap). db>=0 limpia el filtro."""
+        """Atenua los graves del deck (bass swap). db>=0 limpia el filtro.
+
+        El limitador queda siempre en la cadena: con volumen maestro > 100
+        la suma de deck + ganancia de normalizacion podria recortar.
+        """
+        parts = []
         if db is not None and db < -0.1:
-            graph = "lavfi=[bass=g=%.1f]" % float(db)
-        else:
-            graph = ""
-        return self.send_command(["af", "set", graph])
+            parts.append("bass=g=%.1f" % float(db))
+        parts.append(self.LIMITER)
+        return self.send_command(["af", "set", "lavfi=[" + ",".join(parts) + "]"])
 
     def ramp_volume(self, target_vol, duration_sec=1.5, steps=15):
         """Sube o baja suavemente el volumen."""
