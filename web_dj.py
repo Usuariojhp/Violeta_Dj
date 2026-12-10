@@ -2260,11 +2260,7 @@ def run_server(port=5000, force_offline=False, rescan=False):
             time.sleep(0.5)
             try:
                 status = controller.mixer.get_status()
-                dur = status.get('dur', 0.0)
-                pos = status.get('pos', 0.0)
-                xf_quick = min(controller.crossfade_sec, 3.0)
-                lookahead = min(xf_quick + 1.0, 5.0)
-                if status['playing'] and dur > 8 and (dur - pos) <= lookahead:
+                if controller.mixer.mix_due(status, controller.crossfade_sec):
                     if not crossfade_done:
                         crossfade_done = True
                         controller.advance_track(quick=True)

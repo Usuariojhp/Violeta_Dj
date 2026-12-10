@@ -27,6 +27,49 @@ def crossfade_gains(pct):
     pct = max(0.0, min(1.0, float(pct)))
     return math.cos(pct * math.pi / 2), math.sin(pct * math.pi / 2)
 
+
+def mix_due(status, crossfade_sec, outro_start=None):
+    """True cuando conviene disparar el crossfade automatico.
+
+    Dos disparadores: quedar poco tiempo (lookahead) o haber llegado al
+    inicio del outro detectado (asi el fundido ocurre en la cola musical,
+    no encima del final abrupto).
+    """
+    dur = float(status.get('dur') or 0.0)
+    pos = float(status.get('pos') or 0.0)
+    if not status.get('playing') or dur <= 8:
+        return False
+    xf_quick = min(crossfade_sec or 0.0, 3.0)
+    lookahead = min(xf_quick + 1.0, 5.0)
+    if dur - pos <= lookahead:
+        return True
+    try:
+        outro = float(outro_start)
+    except (TypeError, ValueError):
+        return False
+    return outro > 0 and pos >= outro and dur - pos > lookahead
+
+
+def harmonic_crossfade(old_track, new_track, requested):
+    """Acorta el fundido si las tonalidades chocan (rueda Camelot).
+
+    Mezclar dos claves incompatibles durante 8 s suena a choque; con 3 s el
+    roce queda tapado por el ritmo. Si falta la clave, no se toca nada.
+    """
+    requested = float(requested or 0.0)
+    if requested <= 0:
+        return requested
+    a = (old_track or {}).get('camelot')
+    b = (new_track or {}).get('camelot')
+    if not a or not b:
+        return requested
+    try:
+        from track_intel import camelot_compatible
+        compatible = camelot_compatible(a, b)
+    except Exception:
+        return requested
+    return requested if compatible else min(requested, 3.0)
+
 class MPVDeck:
     def __init__(self, name, socket_path):
         self.name = name
@@ -342,11 +385,31 @@ class DJMixer:
             new_ref = new_off % new_interval
             phase = ((old_pos - old_ref) % old_interval) / old_interval
             start = new_ref + phase * new_interval
-            if start > 4.0:
+            # Si la entrante tiene intro, entrar despues de ella manteniendo
+            # la fase (se avanza en multiplos de beat, no se rompe el grid).
+            intro_end = float(new_beat.get('intro_end') or 0.0)
+            if intro_end > start and intro_end <= 20.0:
+                beats_in = math.ceil((intro_end - start) / new_interval)
+                start += beats_in * new_interval
+            if start > 20.0:
                 start = 0.0
         except Exception:
             start = 0.0
         return ratio, start
+
+    def mix_due(self, status, crossfade_sec=None):
+        """True cuando toca disparar el crossfade automatico."""
+        path = (self.current_track or {}).get('path')
+        outro_start = None
+        if path:
+            data = beatdetect.peek(path) or {}
+            outro_start = data.get('outro_start')
+        xf = 3.0 if crossfade_sec is None else crossfade_sec
+        return mix_due(status, xf, outro_start)
+
+    def harmonic_crossfade(self, old_track, new_track, requested):
+        """Acorta el fundido si las tonalidades chocan (Camelot)."""
+        return harmonic_crossfade(old_track, new_track, requested)
 
     def play_track(self, track_info, crossfade_sec=4.0):
         """Reproduce una pista. Si ya hay una sonando, hace crossfade suave."""
@@ -368,6 +431,10 @@ class DJMixer:
 
         old_deck = self.active_deck
         new_deck = self.get_next_deck()
+
+        # Claves incompatibles (Camelot): fundido mas corto para que no roce.
+        crossfade_sec = harmonic_crossfade(old_deck.track_info, track_info,
+                                           crossfade_sec)
 
         # Invalidar cualquier crossfade anterior en curso
         with self.fade_lock:

@@ -1,8 +1,8 @@
-"""Normalizacion de volumen por pista.
+"""Normalizacion de volumen por pista con LUFS (EBU R128).
 
-Mide el nivel medio (RMS) de varias ventanas con ffmpeg y calcula un gain
-estatico para acercar todas las pistas a un mismo nivel percibido. No toca
-el archivo: el gain se aplica al volumen del deck.
+Mide la sonoridad integrada real con el filtro `ebur128` de ffmpeg y calcula
+un gain estatico para acercar todas las pistas a un mismo nivel percibido.
+Tambien mira el pico real para no empujar una pista al clipping.
 
 Cache: ~/.cache/violeta/gain.json (por ruta + mtime + tamano).
 """
@@ -10,18 +10,19 @@ import json
 import os
 import re
 import shutil
-import statistics
 import subprocess
 import threading
 
 CACHE_PATH = os.path.join(os.path.expanduser("~/.cache/violeta"), "gain.json")
-TARGET_DB = -13.0
-MIN_GAIN = -12.0
-MAX_GAIN = 3.0
-WINDOWS = (0.2, 0.4, 0.6, 0.8)
-WINDOW_SECS = 12.0
+# Spotify normaliza alrededor de -14 LUFS; usamos el mismo objetivo.
+TARGET_LUFS = -14.0
+TRUE_PEAK_CEIL = -1.0
+MIN_GAIN = -14.0
+MAX_GAIN = 6.0
 
-_MEAN_RE = re.compile(r"mean_volume:\s*(-?\d+(?:\.\d+)?) dB")
+_I_RE = re.compile(r"\bI:\s*(-?\d+(?:\.\d+)?)\s+LUFS")
+_TP_RE = re.compile(r"Peak:\s*(-?\d+(?:\.\d+)?)\s+dBFS")
+
 _lock = threading.Lock()
 _cache = None
 
@@ -57,54 +58,71 @@ def _stamp(path):
         return None
 
 
-def gain_from_means(means, target=TARGET_DB):
-    """Gain (dB) para llevar el nivel medido al objetivo, con topes."""
-    values = [float(v) for v in means if v is not None]
-    if not values:
+def gain_from_lufs(lufs, true_peak=None, target=TARGET_LUFS):
+    """Gain (dB) para llevar la sonoridad al objetivo sin pasarse del pico."""
+    try:
+        lufs = float(lufs)
+    except (TypeError, ValueError):
         return None
-    gain = target - statistics.median(values)
+    gain = target - lufs
+    if true_peak is not None:
+        try:
+            gain = min(gain, TRUE_PEAK_CEIL - float(true_peak))
+        except (TypeError, ValueError):
+            pass
     return round(max(MIN_GAIN, min(MAX_GAIN, gain)), 2)
 
 
-def _duration(path):
+def measure_levels(path):
+    """Devuelve {'lufs': x, 'true_peak': y} o None.
+
+    `ebur128` es mucho mas rapido que `loudnorm` (0.5-1 s por pista) y da la
+    sonoridad integrada y el pico real en la misma pasada.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    if not shutil.which("ffmpeg"):
+        return None
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-i", path,
+           "-af", "ebur128=peak=true", "-f", "null", "-"]
     try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=nw=1:nk=1", path],
-            capture_output=True, text=True, timeout=15).stdout.strip()
-        return float(out) if out else None
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     except Exception:
         return None
-
-
-def _mean_db(path, start, secs=WINDOW_SECS):
-    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info",
-           "-ss", "%.2f" % max(0.0, start), "-t", "%.2f" % secs,
-           "-i", path, "-af", "volumedetect", "-f", "null", "-"]
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-    except Exception:
+    stderr = res.stderr or ""
+    lufs = _I_RE.findall(stderr)
+    peaks = _TP_RE.findall(stderr)
+    if not lufs:
         return None
-    match = _MEAN_RE.search(res.stderr or "")
-    return float(match.group(1)) if match else None
+    try:
+        data = {"lufs": round(float(lufs[-1]), 2)}
+    except ValueError:
+        return None
+    if peaks:
+        try:
+            data["true_peak"] = round(float(peaks[-1]), 2)
+        except ValueError:
+            pass
+    return data
 
 
 def measure_gain_db(path):
-    """Calcula el gain midiendo 4 ventanas (mediana). None si no se puede."""
-    if not path or not os.path.isfile(path):
+    """Gain necesario para la pista (None si no se puede medir)."""
+    levels = measure_levels(path)
+    if not levels:
         return None
-    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+    return gain_from_lufs(levels.get("lufs"), levels.get("true_peak"))
+
+
+def _entry_gain(entry, path):
+    """Gain de una entrada de cache valida (descarta la version RMS vieja)."""
+    if not isinstance(entry, dict):
         return None
-    duration = _duration(path)
-    if not duration or duration <= 0:
+    if entry.get("stamp") != _stamp(path):
         return None
-    means = []
-    for frac in WINDOWS:
-        start = max(0.0, duration * frac - WINDOW_SECS / 2.0)
-        val = _mean_db(path, start)
-        if val is not None:
-            means.append(val)
-    return gain_from_means(means)
+    if "lufs" not in entry or "gain_db" not in entry:
+        return None
+    return entry.get("gain_db")
 
 
 def cached_gain_db(path):
@@ -113,21 +131,27 @@ def cached_gain_db(path):
         return None
     with _lock:
         entry = _load_cache().get(path)
-    if isinstance(entry, dict) and entry.get("stamp") == _stamp(path):
-        return entry.get("gain_db")
-    return None
+    return _entry_gain(entry, path)
 
 
 def gain_db(path):
-    """Gain para la pista: cache o medicion nueva (bloquea ~0.3-0.6 s)."""
+    """Gain para la pista: cache o medicion nueva (bloquea ~0.5-1 s)."""
     hit = cached_gain_db(path)
     if hit is not None:
         return hit
-    measured = measure_gain_db(path)
-    if measured is None:
+    levels = measure_levels(path)
+    if not levels:
+        return None
+    gain = gain_from_lufs(levels.get("lufs"), levels.get("true_peak"))
+    if gain is None:
         return None
     with _lock:
         cache = _load_cache()
-        cache[path] = {"stamp": _stamp(path), "gain_db": measured}
+        cache[path] = {
+            "stamp": _stamp(path),
+            "lufs": levels.get("lufs"),
+            "true_peak": levels.get("true_peak"),
+            "gain_db": gain,
+        }
         _save_cache(cache)
-    return measured
+    return gain

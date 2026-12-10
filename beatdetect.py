@@ -14,6 +14,7 @@ import subprocess
 import threading
 
 CACHE_PATH = os.path.join(os.path.expanduser("~/.cache/violeta"), "beats.json")
+CACHE_VERSION = 2  # v2: agrega intro_end / outro_start
 BPM_MIN = 75.0
 BPM_MAX = 170.0
 SAMPLE_SECS = 60.0
@@ -171,20 +172,132 @@ def _analyze_fast(path, offset):
     return {"bpm": round(bpm, 1), "offset": round(first, 2), "src": "fast"}
 
 
+def find_intro_end(rms, win_secs, frac=0.5, hold=4):
+    """Segundo donde arranca la parte 'de verdad' tras la intro.
+
+    Recorre la envolvente hasta encontrar `hold` ventanas seguidas por
+    encima de `frac` x mediana. Devuelve None si nunca pasa.
+    """
+    values = [float(v) for v in rms]
+    if not values or win_secs <= 0:
+        return None
+    ordered = sorted(values)
+    median = ordered[len(ordered) // 2]
+    if median <= 0:
+        return None
+    threshold = median * frac
+    run = 0
+    for i, value in enumerate(values):
+        if value >= threshold:
+            run += 1
+            if run >= hold:
+                return max(0.0, (i - hold + 1) * win_secs)
+        else:
+            run = 0
+    return None
+
+
+def find_outro_start(rms, win_secs, tail_start, frac=0.5, hold=6):
+    """Segundo (absoluto) donde empieza la cola final baja de la pista.
+
+    Mira la envolvente desde el final hacia atras: cuando se corta una
+    racha de al menos `hold` ventanas bajas, ahi empieza el outro.
+    """
+    values = [float(v) for v in rms]
+    if not values or win_secs <= 0:
+        return None
+    ordered = sorted(values)
+    median = ordered[len(ordered) // 2]
+    if median <= 0:
+        return None
+    threshold = median * frac
+    run = 0
+    for i in range(len(values) - 1, -1, -1):
+        if values[i] < threshold:
+            run += 1
+        else:
+            if run >= hold:
+                return tail_start + (i + 1) * win_secs
+            run = 0
+    return None
+
+
+def _rms_windows(raw, sr, hop):
+    import numpy as np
+    y = np.frombuffer(raw, dtype=np.float32)
+    frames = y.size // hop
+    if frames < 4:
+        return None, None
+    rms = np.sqrt(np.mean(y[:frames * hop].reshape(frames, hop) ** 2, axis=1)
+                  + 1e-12)
+    return rms, hop / float(sr)
+
+
+def _decode(path, start, secs, sr=8000):
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error",
+           "-ss", "%.2f" % max(0.0, start), "-t", "%.2f" % secs, "-i", path,
+           "-ac", "1", "-ar", str(sr), "-f", "f32le", "-acodec", "pcm_f32le", "-"]
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=45).stdout
+    except Exception:
+        return None
+
+
+def _structure(path, duration, head=45.0, tail=45.0):
+    """(intro_end, outro_start) aproximados por energia. (None, None) sin numpy."""
+    try:
+        import numpy as np  # noqa: F401
+    except Exception:
+        return None, None
+    if not duration or duration < 20 or not shutil.which("ffmpeg"):
+        return None, None
+    sr, hop = 8000, 4000   # ventanas de 0.5 s
+
+    intro_end = None
+    raw = _decode(path, 0.0, min(head, duration))
+    if raw:
+        rms, win = _rms_windows(raw, sr, hop)
+        if rms is not None:
+            intro_end = find_intro_end(rms, win)
+
+    outro_start = None
+    tail_len = min(tail, duration)
+    tail_start = max(0.0, duration - tail_len)
+    raw = _decode(path, tail_start, tail_len)
+    if raw:
+        rms, win = _rms_windows(raw, sr, hop)
+        if rms is not None:
+            outro_start = find_outro_start(rms, win, tail_start)
+
+    return intro_end, outro_start
+
+
 def analyze(path):
     """Analiza una pista (bloquea 1-3 s). Devuelve dict o None."""
     if not path or not os.path.isfile(path):
         return None
-    offset = _sample_offset(_duration(path))
+    duration = _duration(path)
+    offset = _sample_offset(duration)
     result = _analyze_librosa(path, offset)
     if result is None:
         result = _analyze_fast(path, offset)
+    if result is None:
+        return None
+    # Estructura aparte: la muestra de BPM arranca al 30% y no ve intro/outro.
+    try:
+        intro_end, outro_start = _structure(path, duration)
+    except Exception:
+        intro_end, outro_start = None, None
+    if intro_end is not None and intro_end >= 1.0:
+        result["intro_end"] = round(intro_end, 2)
+    if outro_start is not None:
+        result["outro_start"] = round(outro_start, 2)
     return result
 
 
 def _entry_valid(entry, path):
     return isinstance(entry, dict) and entry.get("stamp") == _stamp(path) \
-        and entry.get("bpm")
+        and entry.get("bpm") and entry.get("version") == CACHE_VERSION
 
 
 def peek(path):
@@ -208,7 +321,7 @@ def get(path):
         result = analyze(path)
         if result is None:
             return None
-        entry = dict(result, stamp=_stamp(path))
+        entry = dict(result, stamp=_stamp(path), version=CACHE_VERSION)
         with _lock:
             cache = _load_cache()
             cache[path] = entry

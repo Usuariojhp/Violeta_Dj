@@ -43,3 +43,35 @@ def test_cache_peek_y_get(tmp_path, monkeypatch):
     entry = beatdetect.get(str(audio))
     assert entry["bpm"] == 122.0
     assert beatdetect.peek(str(audio))["bpm"] == 122.0
+
+
+def test_intro_end_detecta_la_entrada():
+    rms = [0.01] * 6 + [0.5] * 20
+    assert beatdetect.find_intro_end(rms, 0.5) == 3.0
+    assert beatdetect.find_intro_end([0.0] * 10, 0.5) is None
+    assert beatdetect.find_intro_end([], 0.5) is None
+
+
+def test_outro_start_detecta_la_cola():
+    rms = [0.5] * 20 + [0.01] * 8
+    # 20 ventanas buenas (10 s) + 8 bajas (4 s); el outro empieza en 10 s.
+    assert beatdetect.find_outro_start(rms, 0.5, 0.0) == 10.0
+    # Sin racha suficiente al final no hay outro.
+    assert beatdetect.find_outro_start([0.5] * 20 + [0.01] * 2, 0.5, 0.0) is None
+
+
+def test_structure_con_audio_real(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("sin ffmpeg")
+    pytest.importorskip("numpy")
+    audio = tmp_path / "estructura.wav"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+         "-i", "sine=frequency=440:duration=20",
+         "-af", "volume='if(lt(t,3),0.04,if(lt(t,15),1,0.04))':eval=frame",
+         str(audio)], check=True)
+    intro_end, outro_start = beatdetect._structure(str(audio), 20.0)
+    assert abs(intro_end - 3.0) <= 1.5
+    assert abs(outro_start - 15.0) <= 1.5

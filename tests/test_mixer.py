@@ -239,3 +239,43 @@ def test_sync_plan_solo_en_modo_beat(monkeypatch):
     mixer.deck_a.track_info = {'path': '/vieja.mp3'}
     mixer.mix_mode = 'bass'
     assert mixer.sync_plan(mixer.deck_a, '/nueva.mp3') == (1.0, 0.0)
+
+
+def test_mix_due_por_lookahead():
+    status = {'playing': True, 'pos': 118.0, 'dur': 120.0}
+    assert dj_mixer.mix_due(status, 3.0) is True
+    assert dj_mixer.mix_due({'playing': True, 'pos': 60.0, 'dur': 120.0}, 3.0) is False
+    assert dj_mixer.mix_due({'playing': False, 'pos': 118.0, 'dur': 120.0}, 3.0) is False
+    assert dj_mixer.mix_due({'playing': True, 'pos': 4.0, 'dur': 8.0}, 3.0) is False
+
+
+def test_mix_due_por_outro():
+    status = {'playing': True, 'pos': 60.0, 'dur': 120.0}
+    assert dj_mixer.mix_due(status, 3.0, outro_start=59.0) is True
+    assert dj_mixer.mix_due(status, 3.0, outro_start=61.0) is False
+
+
+def test_harmonic_crossfade_acorta_si_choca():
+    old = {'camelot': '8B'}   # C mayor
+    same = {'camelot': '8B'}
+    clash = {'camelot': '3A'}
+    assert dj_mixer.harmonic_crossfade(old, same, 8.0) == 8.0
+    assert dj_mixer.harmonic_crossfade(old, clash, 8.0) == 3.0
+    assert dj_mixer.harmonic_crossfade(old, clash, 2.0) == 2.0
+    # sin datos no se toca
+    assert dj_mixer.harmonic_crossfade({}, clash, 8.0) == 8.0
+    assert dj_mixer.harmonic_crossfade(old, {}, 8.0) == 8.0
+
+
+def test_sync_plan_entra_despues_de_la_intro(monkeypatch):
+    monkeypatch.setattr(dj_mixer.beatdetect, 'peek', lambda path: {
+        '/vieja.mp3': {'bpm': 120.0, 'offset': 37.94},
+        '/nueva.mp3': {'bpm': 120.0, 'offset': 58.62, 'intro_end': 8.0},
+    }.get(path))
+    mixer = _fake_mixer()
+    old = mixer.deck_a
+    old.track_info = {'path': '/vieja.mp3'}
+    ratio, start = mixer.sync_plan(old, '/nueva.mp3')
+    assert ratio == 1.0
+    # entra despues de la intro, como maximo un beat mas tarde
+    assert 8.0 - 1e-9 <= start <= 8.5 + 1e-9

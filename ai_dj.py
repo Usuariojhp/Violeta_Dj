@@ -1214,13 +1214,9 @@ class DJLiviApp:
             while self.running:
                 self.render_ui()
                 status = self.mixer.get_status()
-                pos = status.get('pos', 0.0)
-                dur = status.get('dur', 0.0)
 
-                # Crossfade automatico antes del final (con fade rapido ~3s)
-                xf_quick = min(self.crossfade_sec, 3.0)
-                lookahead = min(xf_quick + 1.0, 5.0)
-                if status['playing'] and dur > 8 and (dur - pos) <= lookahead:
+                # Crossfade automatico antes del final o al llegar al outro.
+                if self.mixer.mix_due(status, self.crossfade_sec):
                     if not crossfade_triggered:
                         crossfade_triggered = True
                         self.advance_track(quick=True)

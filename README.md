@@ -270,14 +270,25 @@ pistas (nunca silencio). El modo se cambia con `k` y se guarda en
 | `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
 | `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±6 %) y la hace entrar en un beat alineado con la que sale. Tras el mix devuelve el tempo natural en ~1,2 s. |
 
+Encima del modo, el mixer decide *cuándo* y *por dónde* mezclar:
+
+* **Disparo en el outro.** El avance automático no espera al último segundo:
+  analiza la cola de la pista (energía RMS del final) y arranca el fundido
+  cuando empieza el outro, para que el mix ocurra en la parte musical.
+* **Entrada después de la intro.** Si la entrante tiene una intro clara, se
+  entra en el primer beat firme (hasta 20 s) sin romper la alineación de beats.
+* **Clave armónica.** Si la pista que sale y la que entra tienen claves
+  Camelot incompatibles, el fundido se acorta a 3 s para que el choque quede
+  tapado por el ritmo.
+
 Cuando Violeta habla, **baja los dos decks al 15 %** (≈ -16 dB) y sube la voz un
 10 % sobre el volumen maestro, así se entiende incluso si hay un crossfade en
 curso. Al terminar, la música vuelve suavemente a su nivel.
 
-El **volumen se normaliza por pista** (RMS medido en 4 ventanas, mediana):
-los archivos más fuertes bajan y los más suaves suben hasta ±12/+3 dB,
-con una rampa corta para que no se note el ajuste. La medición se hace en
-segundo plano y queda cacheada.
+El **volumen se normaliza por pista con LUFS** (EBU R128, `ebur128` de
+ffmpeg), igual que Spotify: objetivo `-14 LUFS`, topes de `-14` a `+6 dB` y
+sin pasar el pico real a `-1 dBFS` (evita clipping). La medición se hace en
+segundo plano, con rampa corta al aplicarse, y queda cacheada.
 
 El BPM se detecta con **librosa** si está instalado; si no, se estima con
 numpy + ffmpeg. Si ninguno está disponible (Termux mínimo), el modo `beat`
@@ -297,7 +308,7 @@ tener BPM todavía; a partir de la siguiente transición ya está cacheado
 | `lyrics/` | Letras LRC cacheadas por `_lyrics_for`. |
 | `pwa_icons/` | Iconos de la PWA. |
 | `voices/` | Voces Piper locales (modo offline). |
-| `~/.cache/violeta/gain.json` | Ganancia de normalización medida por pista. |
+| `~/.cache/violeta/gain.json` | Sonoridad LUFS, pico y ganancia por pista. |
 | `~/.cache/violeta/beats.json` | BPM y primer beat detectados por pista. |
 
 ---

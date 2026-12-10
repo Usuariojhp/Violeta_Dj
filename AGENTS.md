@@ -20,14 +20,14 @@ Tests: `python3 -m pytest tests/ -q`
 | Archivo | Rol |
 | --- | --- |
 | `music_scanner.py` | Escanea el dispositivo y arma `all_tracks` + `folder_map`. Prioriza tags embebidos (mutagen); el nombre "Artista - Titulo" es solo fallback. Cache TTL en `.library_cache.json`. |
-| `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, normalizacion y ducking de voz en ambos decks (`music_duck`). |
+| `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, disparo en el outro, salto de intro, fundido corto si la clave choca (Camelot), normalizacion y ducking de voz en ambos decks (`music_duck`). |
 | `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. Voz Edge-TTS (configurable) y Piper offline. |
 | `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. Lee `.env`. |
 | `dotenv_lite.py` | Carga `.env` sin dependencias (sustituye a python-dotenv). |
 | `track_intel.py` | Metadatos (mutagen), BPM/key opcional (librosa), cache en ~/.cache/violeta. |
 | `lyrics_lrc.py` | Lee letras `.lrc` junto al audio y resuelve la linea activa por segundo. |
-| `loudness.py` | Normalizacion de volumen por pista (ffmpeg + cache en ~/.cache/violeta). |
-| `beatdetect.py` | BPM y primer beat (librosa o numpy+ffmpeg) para el beatmatch, con cache. |
+| `loudness.py` | Normalizacion de volumen por pista con LUFS (EBU R128 via ffmpeg) y cache en ~/.cache/violeta. |
+| `beatdetect.py` | BPM, primer beat e intro/outro (librosa o numpy+ffmpeg) para el beatmatch, con cache. |
 | `set_engine.py` | Auto-DJ: mezcla armonica (Camelot), curva de energia por mood, variedad. |
 | `voice_command.py` | Comandos por voz: mic -> STT (Groq whisper). Opcional. |
 | `web_dj.py` | API HTTP stdlib (`/api/*`) + UI web embebida (PWA, caratulas, letras, favoritos, Telegram). |
