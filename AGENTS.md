@@ -60,7 +60,7 @@ Tests: `python3 -m pytest tests/ -q`
 | `GROQ_API_KEY` | - | cerebro + STT (Whisper) con Groq |
 | `OPENROUTER_API_KEY` | - | cerebro con modelos `:free` de OpenRouter |
 | `DJ_LLM_MODEL` | `gemini-3.5-flash-lite` / por proveedor | forzar un modelo concreto (alias: `VIOLETA_LLM_MODEL`) |
-| `DJ_BRAIN_TIMEOUT` | `8` | segundos por llamada al LLM (alias: `VIOLETA_BRAIN_TIMEOUT`) |
+| `DJ_BRAIN_TIMEOUT` | `12` | segundos por llamada al LLM (alias: `VIOLETA_BRAIN_TIMEOUT`) |
 | `DJ_BRAIN_DEBUG` | - | imprime por que cayo al fallback (alias: `VIOLETA_BRAIN_DEBUG`) |
 | `VIOLETA_API_URL` | `http://127.0.0.1:5000` | destino del servidor MCP |
 

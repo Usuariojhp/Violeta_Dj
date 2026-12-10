@@ -62,6 +62,10 @@ MOOD_LABELS = {
     "enfoque": "instrumental o suave, para concentrarse",
 }
 
+# Solo latin, digitos y puntuacion basica: filtra emojis y alfabetos ajenos.
+_LINE_OK = re.compile(
+    r"^[0-9A-Za-zÁÉÍÓÚÜÑáéíóúüñÀ-ÿ.,;:!?()'\"\-–—…/&%+*°º«»\s]+$")
+
 
 # Variables historicas (VIOLETA_*) que siguen aceptandose como alias.
 ENV_ALIASES = {
@@ -88,7 +92,7 @@ class DJBrain:
         self.provider = (provider or _env("DJ_LLM_PROVIDER", "google")).strip().lower()
         conf = PROVIDER_DEFAULTS.get(self.provider, PROVIDER_DEFAULTS["google"])
         self.model = model or _env("DJ_LLM_MODEL", conf["model"])
-        self.timeout = float(timeout or _env("DJ_BRAIN_TIMEOUT", 8))
+        self.timeout = float(timeout or _env("DJ_BRAIN_TIMEOUT", 12))
         self.api_key = _env(conf["key_env"])
         self.conf = conf
         self.enabled = bool(self.api_key and requests is not None)
@@ -245,6 +249,26 @@ class DJBrain:
             bits.append("tonalidad: %s" % musical_key)
         return "; ".join(bits)
 
+    @staticmethod
+    def _clean_line(raw):
+        """Normaliza la linea del LLM y descarta salidas corruptas.
+
+        Gemini a veces cuela caracteres de otro alfabeto (visto: 'Sუბe').
+        Si queda algo fuera de latin + puntuacion basica, se descarta y el
+        comentarista usa la plantilla.
+        """
+        if not isinstance(raw, str):
+            return None
+        text = " ".join(raw.split()).strip()
+        text = text.strip("\"'“”").strip()
+        if not text:
+            return None
+        if not _LINE_OK.match(text):
+            return None
+        if len(text) > 160:
+            text = text[:160].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return text or None
+
     def _line(self, prompt, cache_key, track):
         """Obtiene una linea del LLM o None; cachea por pista para no repetir."""
         if not self.enabled:
@@ -258,11 +282,9 @@ class DJBrain:
         data = self._ask_json(prompt, max_tokens=140)
         line = None
         if data and isinstance(data.get("line"), str):
-            line = data["line"].strip()
+            line = self._clean_line(data["line"])
         if not line:
             return None
-        if len(line) > 160:
-            line = line[:160].rsplit(" ", 1)[0]
         with self._lock:
             bucket = self._cache.setdefault(cache_key, [])
             if line not in bucket:

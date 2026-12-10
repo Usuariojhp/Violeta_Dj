@@ -15,6 +15,18 @@ def _brain(**kwargs):
     return brain
 
 
+def test_clean_line_normaliza_y_filtra():
+    f = DJBrain._clean_line
+    assert f('  "Hola   gente"  ') == 'Hola gente'
+    assert f("Sube el volumen y siente el bajo") == "Sube el volumen y siente el bajo"
+    assert f("Sუბe el volumen") is None          # alfabeto ajeno (visto en Gemini)
+    assert f("Fiesta 🎉 total") is None           # emoji
+    assert f("") is None
+    assert f(None) is None
+    assert f("a" * 300).endswith("a")
+    assert len(f("palabra " * 40)) <= 160
+
+
 def test_extract_json_variants():
     assert DJBrain._extract_json('{"a": 1}') == {"a": 1}
     assert DJBrain._extract_json('```json\n{"a": 2}\n```') == {"a": 2}
