@@ -341,10 +341,21 @@ class DJMixer:
                     return
                 deck.gain_db = measured
                 pct = deck.pct
-            # Rampa corta: evita el salto audible si la medicion llega tarde.
-            deck.ramp_volume(self._level(pct, deck), duration_sec=0.6, steps=6)
+            if abs(measured) < 0.5:
+                return
+            if pct < 0.5:
+                # Todavia entrando (o recien cargada): casi no se nota.
+                self._apply(deck, pct)
+            else:
+                # Ya audible: movimiento lento en vez de un salto de 0.6 s.
+                deck.ramp_volume(self._level(pct, deck), duration_sec=1.5, steps=15)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def prefetch(self, path):
+        """Preanaliza BPM y sonoridad en segundo plano (no bloquea)."""
+        beatdetect.prefetch(path)
+        loudness.prefetch(path)
 
     def sync_plan(self, old_deck, new_path):
         """Ratio de velocidad y segundo de entrada para beatmatch.
@@ -415,7 +426,7 @@ class DJMixer:
         """Reproduce una pista. Si ya hay una sonando, hace crossfade suave."""
         filepath = track_info['path']
         self.current_track = track_info
-        beatdetect.prefetch(filepath)
+        self.prefetch(filepath)
 
         # Si no hay musica sonando, arrancar directo
         if not self.active_deck or self.active_deck.is_idle():
@@ -471,6 +482,7 @@ class DJMixer:
             steps = max(10, int(crossfade_sec * 10))  # un paso cada ~100 ms
             delay = max(0.02, crossfade_sec / steps)
             swapped = False
+            speed_restored = abs(ratio - 1.0) <= 0.002
             for i in range(1, steps + 1):
                 with self.fade_lock:
                     # Si llego un nuevo crossfade, cedemos el control de los decks
@@ -484,6 +496,12 @@ class DJMixer:
                         old_deck.set_bass_cut(-18.0)
                         new_deck.set_bass_cut(0.0)
                         swapped = True
+                    # Tempo natural en el ultimo tramo: un solo cambio cuando la
+                    # saliente ya casi no se oye. Antes se hacia una rampa de
+                    # 1.2 s a volumen pleno y sonaba "rayada".
+                    if not speed_restored and i >= steps - max(1, steps // 8):
+                        new_deck.set_speed(1.0)
+                        speed_restored = True
                 time.sleep(delay)
             with self.fade_lock:
                 if token != self.fade_token:
@@ -491,20 +509,11 @@ class DJMixer:
                 old_deck.stop()
                 old_deck.set_speed(1.0)
                 old_deck.set_bass_cut(0.0)
-            if abs(ratio - 1.0) > 0.002:
-                self._settle_speed(new_deck, ratio, token)
+                if not speed_restored:
+                    new_deck.set_speed(1.0)
 
         t = threading.Thread(target=do_crossfade, daemon=True)
         t.start()
-
-    def _settle_speed(self, deck, from_ratio, token, steps=12):
-        """Devuelve el tempo natural tras el mix, suavemente (~1.2 s)."""
-        for i in range(1, steps + 1):
-            with self.fade_lock:
-                if token != self.fade_token:
-                    return
-                deck.set_speed(from_ratio + (1.0 - from_ratio) * i / steps)
-            time.sleep(0.1)
 
     def _music_decks(self):
         return [d for d in (self.deck_a, self.deck_b)

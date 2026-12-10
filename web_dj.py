@@ -25,7 +25,6 @@ from dj_brain import get_brain
 from set_engine import build_set, next_mood, normalize_mood, DEFAULT_MOOD
 from track_intel import enrich_tracks
 from voice_command import get_voice
-import beatdetect
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 COVERS_DIR = os.path.join(SCRIPT_DIR, 'covers')
@@ -1605,13 +1604,15 @@ class DJLiviController:
         threading.Thread(target=folder_play, daemon=True).start()
 
     def _prefetch_beats_next(self):
-        """Deja el BPM de la proxima pista listo para el beatmatch."""
+        """Deja BPM y gain de las proximas pistas listos (beatmatch sin saltos)."""
         with self.lock:
             if not self.current_queue:
                 return
-            idx = (self.queue_index + 1) % len(self.current_queue)
-            path = self.current_queue[idx].get('path')
-        beatdetect.prefetch(path)
+            total = len(self.current_queue)
+            paths = [self.current_queue[(self.queue_index + k) % total].get('path')
+                     for k in (1, 2) if total > k]
+        for path in paths:
+            self.mixer.prefetch(path)
 
     def play_single_track(self, track_id):
         with self.lock:

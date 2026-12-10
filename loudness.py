@@ -24,6 +24,7 @@ _I_RE = re.compile(r"\bI:\s*(-?\d+(?:\.\d+)?)\s+LUFS")
 _TP_RE = re.compile(r"Peak:\s*(-?\d+(?:\.\d+)?)\s+dBFS")
 
 _lock = threading.Lock()
+_inflight = set()
 _cache = None
 
 
@@ -155,3 +156,23 @@ def gain_db(path):
         }
         _save_cache(cache)
     return gain
+
+
+def prefetch(path):
+    """Mide en segundo plano (una vez por ruta) para que el gain ya este
+    cacheado cuando la pista suene: evita el cambio de volumen al inicio."""
+    if not path or cached_gain_db(path) is not None:
+        return
+    with _lock:
+        if path in _inflight:
+            return
+        _inflight.add(path)
+
+    def work():
+        try:
+            gain_db(path)
+        finally:
+            with _lock:
+                _inflight.discard(path)
+
+    threading.Thread(target=work, daemon=True).start()

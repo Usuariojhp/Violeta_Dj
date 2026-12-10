@@ -39,6 +39,7 @@ class _FakeDeck:
         self.current_file = None
         self.track_info = None
         self.bass_calls = []
+        self.speed_calls = []
         self.vol_history = []
         self.start_arg = 0.0
 
@@ -55,6 +56,7 @@ class _FakeDeck:
 
     def set_speed(self, value):
         self.speed = value
+        self.speed_calls.append(value)
 
     def set_bass_cut(self, db=0.0):
         self.bass_calls.append(db)
@@ -279,3 +281,21 @@ def test_sync_plan_entra_despues_de_la_intro(monkeypatch):
     assert ratio == 1.0
     # entra despues de la intro, como maximo un beat mas tarde
     assert 8.0 - 1e-9 <= start <= 8.5 + 1e-9
+
+
+def test_tempo_vuelve_en_un_solo_cambio_al_final(monkeypatch):
+    monkeypatch.setattr(dj_mixer.beatdetect, "peek", lambda path: {
+        "/a.mp3": {"bpm": 124.0, "offset": 0.0},
+        "/b.mp3": {"bpm": 120.0, "offset": 0.0},
+    }.get(path))
+    mixer = _fake_mixer()
+    mixer.play_track({"path": "/a.mp3"}, crossfade_sec=0)
+    mixer.deck_a.idle = False
+    mixer.deck_a.pct = 1.0
+    mixer.play_track({"path": "/b.mp3"}, crossfade_sec=0.3)
+    time.sleep(0.8)
+    # ratio inicial y una sola restauracion a 1.0 (nada de rampa de 12 pasos)
+    assert mixer.deck_b.speed_calls[0] == 124.0 / 120.0
+    assert mixer.deck_b.speed_calls[-1] == 1.0
+    assert len([v for v in mixer.deck_b.speed_calls if v != 124.0 / 120.0]) == 1
+    assert mixer.deck_b.speed == 1.0

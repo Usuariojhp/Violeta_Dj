@@ -26,7 +26,6 @@ from set_engine import build_set, next_mood, normalize_mood, DEFAULT_MOOD
 from track_intel import enrich_tracks
 from voice_command import get_voice
 from lyrics_lrc import load_lrc, line_at
-import beatdetect
 
 # ------------------------------------------------------------------ color --
 # Deteccion automatica de nivel de color:
@@ -731,13 +730,17 @@ class DJLiviApp:
         self._prefetch_next_announce()
 
     def _prefetch_next_announce(self):
-        """Pre-genera voz y BPM de la siguiente cancion mientras suena la actual."""
+        """Pre-genera voz, BPM y gain de las siguientes mientras suena esta."""
         if not self.current_queue:
             return
-        upcoming = self.current_queue[(self.queue_index + 1) % len(self.current_queue)]
-        beatdetect.prefetch(upcoming.get('path'))
+        total = len(self.current_queue)
+        for k in (1, 2):
+            if total > k:
+                self.mixer.prefetch(
+                    self.current_queue[(self.queue_index + k) % total].get('path'))
         if not self.voice_enabled:
             return
+        upcoming = self.current_queue[(self.queue_index + 1) % total]
 
         def gen():
             try:

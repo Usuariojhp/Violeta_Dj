@@ -268,7 +268,7 @@ pistas (nunca silencio). El modo se cambia con `k` y se guarda en
 | :--- | :--- |
 | `fade` | Crossfade equal-power (cos/sin), sin bache de volumen. |
 | `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
-| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±6 %) y la hace entrar en un beat alineado con la que sale. Tras el mix devuelve el tempo natural en ~1,2 s. |
+| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±6 %) y la hace entrar en un beat alineado con la que sale. Al final del fundido devuelve el tempo natural en un solo cambio. |
 
 Encima del modo, el mixer decide *cuándo* y *por dónde* mezclar:
 
@@ -317,7 +317,7 @@ tener BPM todavía; a partir de la siguiente transición ya está cacheado
 
 * El avance **automático** entre canciones usa un crossfade corto de máximo **3 s** para que no sientas el cambio lento; el crossfade largo (configurado con `X` o en web) aplica a saltos manuales.
 * La voz de la **siguiente** canción se sintetiza en segundo plano mientras suena la actual (`_prefetch_next_announce`) y se reutiliza al avanzar, evitando esperas por red.
-* El BPM de la próxima pista también se preanaliza en segundo plano, así el beatmatch está listo sin bloquear el audio.
+* El BPM y la sonoridad de las próximas 2 pistas se preanalizan en segundo plano: el beatmatch y la normalización ya están listos cuando suenan (sin cambios de volumen a mitad de pista).
 * Las letras se buscan bajo demanda y quedan cacheadas.
 * El Auto-DJ rearma la cola automáticamente cuando se termina el set (si `auto_dj=True` y hay mood activo).
 

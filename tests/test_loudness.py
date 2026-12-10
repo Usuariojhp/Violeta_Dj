@@ -1,6 +1,8 @@
 """Tests de normalizacion de volumen (LUFS + cache)."""
 import os
 import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -89,3 +91,31 @@ def test_cache_invalida_si_cambia_el_archivo(tmp_path, monkeypatch):
     audio.write_bytes(b"contenido distinto")
     os.utime(str(audio), (1, 1))
     assert loudness.cached_gain_db(str(audio)) is None
+
+
+def test_prefetch_mide_en_segundo_plano(tmp_path, monkeypatch):
+    audio = tmp_path / "previa.flac"
+    audio.write_bytes(b"x")
+    monkeypatch.setattr(loudness, "CACHE_PATH", str(tmp_path / "gain.json"))
+    monkeypatch.setattr(loudness, "_cache", None)
+    started = threading.Event()
+    release = threading.Event()
+
+    def lento(path):
+        started.set()
+        release.wait(5)
+        return {"lufs": -18.0, "true_peak": -2.0}
+
+    monkeypatch.setattr(loudness, "measure_levels", lento)
+    t0 = time.time()
+    loudness.prefetch(str(audio))
+    assert time.time() - t0 < 0.5          # no bloquea
+    assert started.wait(2)                # corre en otro hilo
+    assert loudness.cached_gain_db(str(audio)) is None
+    release.set()
+    for _ in range(60):
+        if loudness.cached_gain_db(str(audio)) is not None:
+            break
+        time.sleep(0.05)
+    # +4 por sonoridad, recortado por el pico (-1 - (-2) = +1)
+    assert loudness.cached_gain_db(str(audio)) == 1.0
