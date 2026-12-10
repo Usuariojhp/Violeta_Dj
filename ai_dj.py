@@ -587,7 +587,7 @@ class DJLiviApp:
                 pages = max(1, math.ceil(len(names) / per)) if names else 1
                 return self._list_box(w, 'EXPLORAR · carpetas', items,
                                       C_PINK + f"{page + 1}/{pages}" + C_RESET,
-                                      '↑↓ mover · → abrir · Enter reproducir · Esc volver', avail)
+                                      '↑↓ mover · → abrir · Enter reproducir · B/Esc volver', avail)
             name = self.browse_folder or ''
             per = max(1, avail - 3)
             page = (self.browse_sel // per) if self.browse_tracks else 0
@@ -601,7 +601,7 @@ class DJLiviApp:
                 items.append(mark + C_VIOLET + title + C_RESET)
             return self._list_box(w, 'EXPLORAR · ' + name, items,
                                   C_CYAN + f"{len(self.browse_tracks)}" + C_RESET,
-                                  '← carpeta · Enter reproducir · Esc salir', avail)
+                                  '←/B carpeta · Enter reproducir · Esc salir', avail)
 
         if self.mode == 'queue':
             items = []
@@ -965,6 +965,13 @@ class DJLiviApp:
             self.browse_folder = None
             self.browse_tracks = []
 
+    def browse_back(self):
+        """Tecla B: sube un nivel (pistas -> carpetas) y sale si ya esta arriba."""
+        if self.browse_level == 'tracks':
+            self.browse_collapse()
+        else:
+            self.mode = 'main'
+
     def browse_play(self):
         if self.browse_level == 'folders':
             if self.folder_names:
@@ -1271,11 +1278,18 @@ class DJLiviApp:
                 if ch == '\t':
                     self.cycle_scope()
                     continue
-                if ch in ('e', 'E', 'b', 'B'):
+                if ch in ('e', 'E'):
                     if self.mode == 'browse':
                         self.mode = 'main'
                     else:
                         self.start_browse()
+                elif ch in ('b', 'B'):
+                    if self.mode == 'browse':
+                        self.browse_back()
+                    elif self.mode in ('queue', 'history'):
+                        self.mode = 'main'
+                    else:
+                        self.previous_track()
                 elif ch in ('c', 'C'):
                     self.mode = 'queue' if self.mode != 'queue' else 'main'
                 elif ch in ('h', 'H'):
@@ -1331,8 +1345,6 @@ class DJLiviApp:
                         self.mixer.toggle_pause()
                     elif ch in ('n', 'N'):
                         self.advance_track()
-                    elif ch in ('b', 'B'):
-                        self.previous_track()
                     elif ch in ('r', 'R'):
                         self.play_random(whole_folder=(ch == 'R'))
                     elif ch in ('i', 'I'):

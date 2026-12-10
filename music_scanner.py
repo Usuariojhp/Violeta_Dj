@@ -54,23 +54,49 @@ def clean_title_for_speech(raw_name):
         name = re.sub(r'\s+', ' ', name).strip(' -_')
         return None, name
 
+_PLACEHOLDER_ARTISTS = {
+    'unknown', 'desconocido', 'various artists', 'varios artistas', 'va',
+    '<unknown>',
+}
+
+
+def _first_tag(f, key):
+    """Primer valor no vacio de un tag (mutagen devuelve listas)."""
+    try:
+        value = f.get(key)
+    except Exception:
+        return None
+    if not value:
+        return None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if value is None:
+        return None
+    text = re.sub(r'\s+', ' ', str(value).replace('\x00', ' ')).strip(' -_')
+    return text or None
+
+
 def _read_real_tags(path, artist, title):
-    """Si mutagen está instalado, mejora artista/título con los metadatos reales."""
-    if artist and title:
-        return artist, title
+    """Los tags embebidos mandan; el nombre del archivo es solo el fallback.
+
+    Muchas bibliotecas nombran 'Titulo - Artista' (al reves del patron
+    'Artista - Titulo'), asi que parsear solo el nombre confunde los dos
+    campos y termina mostrando el artista en todas las pistas del album.
+    """
     try:
         from mutagen import File as MFile
         f = MFile(path, easy=True)
-        if f:
-            a = f.get('artist') if artist is None else None
-            t = f.get('title') if title is None else None
-            if a and a[0]:
-                artist = a[0]
-            if t and t[0]:
-                title = t[0]
     except Exception:
-        pass
-    return artist, title
+        return artist, title
+    if not f:
+        return artist, title
+    tag_artist = _first_tag(f, 'artist') or _first_tag(f, 'albumartist')
+    tag_title = _first_tag(f, 'title')
+    if tag_artist and tag_artist.lower() in _PLACEHOLDER_ARTISTS:
+        tag_artist = None
+    if tag_title and tag_title.lower() in _PLACEHOLDER_ARTISTS:
+        tag_title = None
+    return tag_artist or artist, tag_title or title
 
 def get_search_roots():
     """Obtiene las rutas raíz para escanear según si es Android o PC."""

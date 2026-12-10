@@ -49,6 +49,10 @@ class _FakeDeck:
         self.volume = vol
         self.vol_history.append(vol)
 
+    def ramp_volume(self, vol, duration_sec=0.0, steps=1):
+        self.volume = vol
+        self.vol_history.append(vol)
+
     def set_speed(self, value):
         self.speed = value
 
@@ -77,8 +81,30 @@ def _fake_mixer():
     mixer.master_volume = 100.0
     mixer.fade_lock = threading.Lock()
     mixer.fade_token = 0
+    mixer.music_duck = 1.0
+    mixer.voice_token = 0
+    mixer.voice_lock = threading.Lock()
     mixer.mix_mode = 'beat'
     return mixer
+
+
+class _FakeVoiceDeck:
+    def __init__(self):
+        self.volume = None
+        self.loaded = None
+        self.stopped = False
+
+    def is_idle(self):
+        return True
+
+    def set_volume(self, vol):
+        self.volume = vol
+
+    def load(self, path, start_paused=False, start=0.0):
+        self.loaded = path
+
+    def stop(self):
+        self.stopped = True
 
 
 def test_set_volume_es_volumen_maestro():
@@ -97,6 +123,38 @@ def test_crossfade_cero_cambia_al_instante():
     assert mixer.deck_b.loaded == '/b.mp3'
     assert mixer.deck_b.volume == 100.0
     assert mixer.deck_a.stopped is True
+
+
+def test_ducking_baja_los_dos_decks_y_restaura():
+    mixer = _fake_mixer()
+    mixer.deck_voice = _FakeVoiceDeck()
+    mixer.deck_a.idle = False
+    mixer.deck_b.idle = False
+    mixer.deck_a.pct = 1.0
+    mixer.deck_b.pct = 1.0
+
+    mixer.play_voice_with_ducking('/voz.mp3', duck_time=0.01, max_wait=0.1)
+
+    # durante la locucion la musica queda muy baja...
+    assert mixer.deck_a.vol_history[0] <= 16
+    assert mixer.deck_b.vol_history[0] <= 16
+    # ...y la voz suena por encima del maestro
+    assert mixer.deck_voice.volume > 100
+    # al terminar, todo vuelve a su nivel
+    assert mixer.music_duck == 1.0
+    assert mixer.deck_a.volume == 100.0
+    assert mixer.deck_b.volume == 100.0
+    assert mixer.ducking_active is False
+
+
+def test_crossfade_respeta_el_ducking():
+    mixer = _fake_mixer()
+    mixer.music_duck = 0.15
+    mixer._apply(mixer.deck_a, 1.0)
+    assert mixer.deck_a.volume == 15.0
+    mixer.music_duck = 1.0
+    mixer._apply(mixer.deck_a, 1.0)
+    assert mixer.deck_a.volume == 100.0
 
 
 def test_normalizacion_aplica_ganancia():

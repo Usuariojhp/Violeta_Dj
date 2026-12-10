@@ -223,6 +223,9 @@ class DJMixer:
         self.current_track = None
         self.ducking_active = False
         self.master_volume = 100.0
+        self.music_duck = 1.0
+        self.voice_token = 0
+        self.voice_lock = threading.Lock()
         self.fade_token = 0
         self.fade_lock = threading.Lock()
         # fade: solo equal-power | bass: fade + bass swap | beat: + beatmatch
@@ -264,7 +267,9 @@ class DJMixer:
         if deck is None:
             return
         deck.pct = max(0.0, min(1.0, pct))
-        deck.set_volume(self._level(deck.pct, deck))
+        # music_duck < 1 mientras habla Violeta: sin esto, cada paso del
+        # crossfade devolvia la musica a volumen pleno y tapaba la voz.
+        deck.set_volume(self._level(deck.pct * self.music_duck, deck))
 
     def set_master_volume(self, vol):
         self.master_volume = max(0.0, min(150.0, float(vol)))
@@ -434,32 +439,49 @@ class DJMixer:
                 deck.set_speed(from_ratio + (1.0 - from_ratio) * i / steps)
             time.sleep(0.1)
 
-    def play_voice_with_ducking(self, voice_audio_path, duck_pct=0.20, duck_time=0.4, max_wait=30.0):
-        """Baja la música suavemente (ducking), habla Livi, y restaura la música."""
-        self.ducking_active = True
-        active = self.active_deck
-        try:
-            # 1. Ducking suave de la música activa
-            if active and not active.is_idle():
-                active.ramp_volume(self._level(duck_pct, active), duration_sec=duck_time, steps=8)
+    def _music_decks(self):
+        return [d for d in (self.deck_a, self.deck_b)
+                if d is not None and not d.is_idle()]
 
-            # 2. Reproducir voz en el Voice Deck
-            self.deck_voice.set_volume(self._level(1.0))
+    def play_voice_with_ducking(self, voice_audio_path, duck_pct=0.15, duck_time=0.4, max_wait=30.0):
+        """Baja la musica (ducking), habla Livi y la restaura.
+
+        Se bajan los DOS decks y se mantiene `music_duck` durante la locucion:
+        un crossfade en curso ya no puede subir la musica encima de la voz.
+        """
+        with self.voice_lock:
+            self.voice_token += 1
+            token = self.voice_token
+        self.ducking_active = True
+        self.music_duck = max(0.0, min(1.0, duck_pct))
+        try:
+            for deck in self._music_decks():
+                deck.ramp_volume(self._level(deck.pct * self.music_duck, deck),
+                                 duration_sec=duck_time, steps=8)
+
+            # La voz va un 10% sobre el maestro: se entiende incluso sobre
+            # pistas muy comprimidas (la normalizacion puede subir el deck).
+            self.deck_voice.set_volume(min(150.0, self._level(1.0) * 1.10))
             self.deck_voice.load(voice_audio_path)
 
-            # 3. Esperar a que termine, con timeout de seguridad
             waited = 0.0
             while waited < max_wait:
+                if token != self.voice_token:
+                    return
                 if self.deck_voice.is_idle():
                     break
                 time.sleep(0.1)
                 waited += 0.1
         finally:
-            # 4. Restaurar música activa a volumen pleno SIEMPRE
-            if active and not active.is_idle():
-                active.ramp_volume(self._level(1.0, active), duration_sec=duck_time, steps=8)
-            self.deck_voice.stop()
-            self.ducking_active = False
+            with self.voice_lock:
+                vigente = token == self.voice_token
+            if vigente:
+                self.music_duck = 1.0
+                for deck in self._music_decks():
+                    deck.ramp_volume(self._level(deck.pct, deck),
+                                     duration_sec=duck_time, steps=8)
+                self.deck_voice.stop()
+                self.ducking_active = False
 
     def seek(self, seconds):
         """Adelanta o retrocede segundos en la pista activa."""

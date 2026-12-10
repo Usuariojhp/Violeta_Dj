@@ -19,8 +19,8 @@ Tests: `python3 -m pytest tests/ -q`
 
 | Archivo | Rol |
 | --- | --- |
-| `music_scanner.py` | Escanea el dispositivo y arma `all_tracks` + `folder_map`. Parsea "Artista - Titulo". Cache TTL en `.library_cache.json`. |
-| `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, normalizacion y ducking de voz. |
+| `music_scanner.py` | Escanea el dispositivo y arma `all_tracks` + `folder_map`. Prioriza tags embebidos (mutagen); el nombre "Artista - Titulo" es solo fallback. Cache TTL en `.library_cache.json`. |
+| `dj_mixer.py` | Doble deck MPV (Deck A/B), crossfade equal-power, bass swap, beatmatch, normalizacion y ducking de voz en ambos decks (`music_duck`). |
 | `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. Voz Edge-TTS (configurable) y Piper offline. |
 | `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. Lee `.env`. |
 | `dotenv_lite.py` | Carga `.env` sin dependencias (sustituye a python-dotenv). |

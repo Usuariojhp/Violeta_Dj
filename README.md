@@ -254,7 +254,7 @@ sincronizada en el panel de reproducción.
 
 ### Modo explorador (`E`)
 
-`↑`/`↓` se mueven entre carpetas, `→` expande a las canciones de la carpeta, `↓`/`↑` navegan pistas, `Enter` reproduce, `←` o `Esc` vuelven al nivel anterior y `E` sale del explorador.
+`↑`/`↓` se mueven entre carpetas, `→` expande a las canciones de la carpeta, `↓`/`↑` navegan pistas, `Enter` reproduce, `←`, `B` o `Esc` vuelven al nivel anterior y `E` sale del explorador. En la vista principal `B` es pista anterior.
 
 ---
 
@@ -269,6 +269,10 @@ pistas (nunca silencio). El modo se cambia con `k` y se guarda en
 | `fade` | Crossfade equal-power (cos/sin), sin bache de volumen. |
 | `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
 | `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±6 %) y la hace entrar en un beat alineado con la que sale. Tras el mix devuelve el tempo natural en ~1,2 s. |
+
+Cuando Violeta habla, **baja los dos decks al 15 %** (≈ -16 dB) y sube la voz un
+10 % sobre el volumen maestro, así se entiende incluso si hay un crossfade en
+curso. Al terminar, la música vuelve suavemente a su nivel.
 
 El **volumen se normaliza por pista** (RMS medido en 4 ventanas, mediana):
 los archivos más fuertes bajan y los más suaves suben hasta ±12/+3 dB,
