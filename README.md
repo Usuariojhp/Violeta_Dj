@@ -236,7 +236,7 @@ El bot (sesión `tg_bot`) también controla el reproductor. Requiere que el DJ e
 | `Tab` | Cambiar ámbito: todas > interno > externo |
 | `i` / `u` / `g` | Ámbito interno / externo / todas |
 | `E` | Modo explorador (navegación por carpetas) |
-| `C` | Vista de cola (siguientes) |
+| `C` | Vista de cola (con `↑`/`↓` se elige, `J`/`K` se mueve, `Enter` reproduce) |
 | `H` | Vista de historial |
 | `/` | Buscador (escribe, `↑`/`↓` elige, `Enter` reproduce, `Tab` cambia ámbito, `Esc` cancela) |
 | `A` | Auto-DJ: arma set armonico de 45 min |
@@ -245,7 +245,8 @@ El bot (sesión `tg_bot`) también controla el reproductor. Requiere que el DJ e
 | `T` | Reproducir todo el ámbito activo |
 | `.` / `>` | Adelantar 10 s |
 | `,` / `<` | Retroceder 10 s |
-| `↑` / `↓` | Siguiente / anterior (en modo normal) |
+| `↑` / `↓` | Siguiente / anterior (en modo normal) · elegir en la cola |
+| `J` / `K` | En la cola: mover la pista elegida abajo / arriba |
 | `→` / `←` | Adelantar / retroceder 10 s (en modo normal) |
 | `?` | Ayuda |
 | `Q` | Salir |
@@ -253,7 +254,8 @@ El bot (sesión `tg_bot`) también controla el reproductor. Requiere que el DJ e
 Si hay un archivo `.lrc` junto al audio, la terminal muestra la línea de letra
 sincronizada en el panel de reproducción. Ese panel también muestra BPM, clave
 Camelot y el modo de mezcla activo (`fade` / `bass` / `beat`) cuando están
-disponibles.
+disponibles, y marca en la barra de progreso el fin de la intro (amarillo) y el
+inicio del outro (rosa), que es donde el mixer dispara el fundido automático.
 
 ### Modo explorador (`E`)
 

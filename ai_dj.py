@@ -213,6 +213,10 @@ class DJLiviApp:
 
         self.current_queue = []
         self.queue_index = 0
+        self.queue_sel = 0
+        self._mark_path = None
+        self._mark_data = None
+        self._mark_time = 0.0
         self.history = []
         self.shuffle_mode = bool(self.state['shuffle'])
         self.voice_enabled = bool(self.state['voice_enabled'])
@@ -307,8 +311,12 @@ class DJLiviApp:
 
     # -- piezas visuales ----------------------------------------------------
 
-    def _progress_bar(self, pct, bar_w):
-        """Barra con bloques fraccionarios y degradado violeta -> cian."""
+    def _progress_bar(self, pct, bar_w, marks=None):
+        """Barra con bloques fraccionarios, degradado y marcas de intro/outro.
+
+        `marks` es una lista de (fraccion 0-1, color): se dibuja una linea
+        vertical en esa posicion sin cambiar el ancho de la barra.
+        """
         pct = 0.0 if pct < 0 else (1.0 if pct > 1 else pct)
         exact = pct * bar_w
         full = int(exact)
@@ -316,18 +324,43 @@ class DJLiviApp:
         if rem > 7:
             rem = 7
         add_part = full < bar_w and rem > 0
-        filled = '█' * full + ('▏▎▍▌▋▊▉'[rem - 1] if add_part else '')
-        empties = max(0, bar_w - full - (1 if add_part else 0))
         n_filled = full + (1 if add_part else 0)
-        if COLOR_LEVEL > 0 and n_filled > 0:
-            segs = []
-            for i, ch in enumerate(filled):
-                t = (i / (n_filled - 1)) if n_filled > 1 else 0.0
-                segs.append(_c(_lerp((139, 92, 246), (34, 211, 238), t), C_CYAN) + ch)
-            head = ''.join(segs) + C_RESET
-        else:
-            head = (C_VIOLET + filled + C_RESET) if filled else ''
-        return head + C_BORDER_S + (self.BAR_EMPTY * empties) + C_RESET
+
+        cells = []
+        for i in range(bar_w):
+            if i < full:
+                cells.append(('█', i))
+            elif i == full and add_part:
+                cells.append(('▏▎▍▌▋▊▉'[rem - 1], i))
+            else:
+                cells.append((self.BAR_EMPTY, None))
+        for frac, color in (marks or []):
+            try:
+                frac = float(frac)
+            except (TypeError, ValueError):
+                continue
+            if 0.0 < frac < 1.0:
+                idx = min(bar_w - 1, max(0, int(round(frac * bar_w))))
+                cells[idx] = ('│', color)
+
+        out = []
+        i = 0
+        while i < bar_w:
+            ch, meta = cells[i]
+            j = i
+            while j + 1 < bar_w and cells[j + 1] == cells[j]:
+                j += 1
+            if isinstance(meta, int):
+                t = (meta / (n_filled - 1)) if n_filled > 1 else 0.0
+                colr = (_c(_lerp((139, 92, 246), (34, 211, 238), t), C_CYAN)
+                        if COLOR_LEVEL > 0 else C_VIOLET)
+            elif meta is None:
+                colr = C_BORDER_S
+            else:
+                colr = meta
+            out.append(colr + ch * (j - i + 1))
+            i = j + 1
+        return ''.join(out) + C_RESET
 
     def _eq(self, playing, bars=8):
         """Mini ecualizador animado (se congela en pausa)."""
@@ -409,6 +442,23 @@ class DJLiviApp:
             parts.append(str(mode))
         return ' · '.join(parts)
 
+    def _structure_marks(self, track):
+        """intro_end/outro_start de la pista actual (cache en memoria, TTL 5 s)."""
+        path = (track or {}).get('path')
+        if not path:
+            return None
+        now = time.monotonic()
+        if (path != getattr(self, '_mark_path', None)
+                or now - getattr(self, '_mark_time', 0.0) > 5.0):
+            try:
+                import beatdetect
+                self._mark_data = beatdetect.peek(path)
+            except Exception:
+                self._mark_data = None
+            self._mark_path = path
+            self._mark_time = now
+        return getattr(self, '_mark_data', None)
+
     def _np_box(self, width):
         status = self.mixer.get_status()
         track = status.get('track')
@@ -427,7 +477,19 @@ class DJLiviApp:
             body.append(C_GRAY + '♪ ' + lyric + C_RESET if lyric else '')
             pct = min(1.0, max(0.0, pos / dur)) if dur > 0 else 0.0
             bar_w = max(10, width - 22)
-            body.append('  ' + self._progress_bar(pct, bar_w) + f"  {C_BOLD}{pct * 100:3.0f}%{C_RESET}")
+            marks = []
+            data = self._structure_marks(track)
+            if data and dur > 0:
+                try:
+                    intro = float(data.get('intro_end') or 0.0)
+                    outro = float(data.get('outro_start') or 0.0)
+                    if intro > 0:
+                        marks.append((intro / dur, C_YELLOW))
+                    if outro > 0:
+                        marks.append((outro / dur, C_PINK))
+                except (TypeError, ValueError):
+                    marks = []
+            body.append('  ' + self._progress_bar(pct, bar_w, marks) + f"  {C_BOLD}{pct * 100:3.0f}%{C_RESET}")
             tail = ''
             chips = self._mix_chips(track)
             if chips:
@@ -512,6 +574,8 @@ class DJLiviApp:
             f"{C_BOLD}p{C_RESET} radio infinita · {C_BOLD}d{C_RESET} dormir",
             f"{C_BOLD}k{C_RESET} mezcla: fade / bass / beat",
             f"{C_BOLD}X{C_RESET} crossfade",
+            f"{C_BOLD}J{C_RESET} / {C_BOLD}K{C_RESET} mover en cola",
+            f"barra: {C_YELLOW}│{C_RESET} intro · {C_PINK}│{C_RESET} outro",
         ]
         right = [
             f"{C_BOLD}/{C_RESET} buscar en todo",
@@ -635,19 +699,30 @@ class DJLiviApp:
                                   '←/B carpeta · Enter reproducir · Esc salir', avail)
 
         if self.mode == 'queue':
-            items = []
             n = len(self.current_queue)
-            for k in range(1, 30):
-                idx = self.queue_index + k
+            base = self.queue_index + 1
+            upcoming = max(0, n - base)
+            if upcoming:
+                self.queue_sel = max(0, min(self.queue_sel, upcoming - 1))
+            else:
+                self.queue_sel = 0
+            per = max(1, avail - 3)
+            page = (self.queue_sel // per) if upcoming else 0
+            items = []
+            for rel in range(per):
+                sel = page * per + rel
+                idx = base + sel
                 if idx >= n:
                     break
                 t = self.current_queue[idx]
-                items.append(C_VIOLET + f'{k:>2}' + C_RESET + '  ' +
+                mark = C_GREEN + '▸ ' + C_RESET if sel == self.queue_sel else '  '
+                items.append(mark + C_VIOLET + f'{sel + 1:>2}' + C_RESET + '  ' +
                              (t.get('title') or t.get('filename') or ''))
             if not items:
                 items = [C_LABEL + '(sin mas pistas en cola)' + C_RESET]
-            return self._list_box(w, 'COLA', items, C_CYAN + f"{n}" + C_RESET,
-                                  'Espacio pausa · Esc vuelve', avail)
+            pages = max(1, math.ceil(upcoming / per)) if upcoming else 1
+            return self._list_box(w, 'COLA', items, C_CYAN + f"{page + 1}/{pages}" + C_RESET,
+                                  '↑↓ elegir · J/K mover · Enter reproducir · Esc vuelve', avail)
 
         if self.mode == 'history':
             items = []
@@ -886,6 +961,49 @@ class DJLiviApp:
         self.status_msg = f"{prev_track.get('title') or prev_track.get('filename')}"
         self.announce_next(prev_track)
         self._prefetch_next_announce()
+
+    # -- reordenar la cola ---------------------------------------------------
+
+    def _queue_upcoming(self):
+        """Cuantas pistas quedan por sonar despues de la actual."""
+        return max(0, len(self.current_queue) - self.queue_index - 1)
+
+    def queue_select(self, delta):
+        upcoming = self._queue_upcoming()
+        if upcoming <= 0:
+            self.queue_sel = 0
+            return
+        self.queue_sel = max(0, min(upcoming - 1, self.queue_sel + delta))
+
+    def queue_move(self, delta):
+        """Mueve la pista elegida arriba/abajo en la cola (sin tocar la actual)."""
+        if self.mode != 'queue' or not delta:
+            return
+        base = self.queue_index + 1
+        n = len(self.current_queue)
+        if base >= n:
+            return
+        self.queue_sel = max(0, min(self.queue_sel, n - base - 1))
+        src = base + self.queue_sel
+        dst = src + delta
+        if dst < base or dst >= n:
+            return
+        queue = self.current_queue
+        queue[src], queue[dst] = queue[dst], queue[src]
+        self.queue_sel += delta
+
+    def queue_play_selected(self):
+        """Reproduce ya la elegida, trayendola al frente sin perder las demas."""
+        base = self.queue_index + 1
+        idx = base + self.queue_sel
+        queue = self.current_queue
+        if not 0 <= idx < len(queue):
+            return
+        track = queue.pop(idx)
+        queue.insert(base, track)
+        self.queue_sel = 0
+        self.queue_index = base
+        self.play_current_track()
 
     def toggle_shuffle(self):
         self.shuffle_mode = not self.shuffle_mode
@@ -1326,7 +1444,11 @@ class DJLiviApp:
                     else:
                         self.previous_track()
                 elif ch in ('c', 'C'):
-                    self.mode = 'queue' if self.mode != 'queue' else 'main'
+                    if self.mode == 'queue':
+                        self.mode = 'main'
+                    else:
+                        self.mode = 'queue'
+                        self.queue_sel = 0
                 elif ch in ('h', 'H'):
                     self.mode = 'history' if self.mode != 'history' else 'main'
                 elif ch == '/':
@@ -1354,7 +1476,18 @@ class DJLiviApp:
                         elif seq in ('[6~',):
                             self.browse_move(8)
                     elif self.mode in ('queue', 'history'):
-                        if seq in ('[D', 'q', '\x1b'):
+                        if self.mode == 'queue':
+                            if seq == '[A':
+                                self.queue_select(-1)
+                            elif seq == '[B':
+                                self.queue_select(1)
+                            elif seq == '[1;2A':
+                                self.queue_move(-1)
+                            elif seq == '[1;2B':
+                                self.queue_move(1)
+                            elif seq in ('[D', 'q', '\x1b'):
+                                self.mode = 'main'
+                        elif seq in ('[D', 'q', '\x1b'):
                             self.mode = 'main'
                     else:
                         if seq == '[C':
@@ -1373,6 +1506,12 @@ class DJLiviApp:
                 elif self.mode in ('queue', 'history'):
                     if ch == ' ':
                         self.mixer.toggle_pause()
+                    elif self.mode == 'queue' and ch in ('j', 'J'):
+                        self.queue_move(1)
+                    elif self.mode == 'queue' and ch in ('k', 'K'):
+                        self.queue_move(-1)
+                    elif self.mode == 'queue' and ch in ('\r', '\n'):
+                        self.queue_play_selected()
                     elif ch in ('q', 'Q'):
                         self.mode = 'main'
                 else:
