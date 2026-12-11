@@ -44,6 +44,7 @@ class _FakeDeck:
         self.speed_calls = []
         self.vol_history = []
         self.start_arg = 0.0
+        self.paused = False
 
     def refresh_af(self):
         self.af_refreshes = getattr(self, "af_refreshes", 0) + 1
@@ -70,7 +71,11 @@ class _FakeDeck:
         self.loaded = path
         self.current_file = path
         self.start_arg = start
+        self.paused = bool(start_paused)
         self.idle = False
+
+    def pause(self, state=True):
+        self.paused = bool(state)
 
     def stop(self):
         self.stopped = True
@@ -420,3 +425,95 @@ def test_play_track_completa_clave_desde_la_cache(monkeypatch):
 
     # una clave ya presente no se pisa
     mixer._fill_key({"path": "/nueva.mp3", "camelot": "8B"})
+
+
+# --- entrada al beat y recuperacion de mpv ----------------------------------
+
+def test_beat_phase_offset_correccion_mas_corta():
+    # fases 0.9 vs 0.1: lo mas corto es retroceder 0.2 de beat (=0.1 s)
+    assert abs(dj_mixer.beat_phase_offset(0.45, 0.0, 0.5, 0.05, 0.0, 0.5) + 0.1) < 1e-9
+    # fases iguales: no hay nada que corregir
+    assert dj_mixer.beat_phase_offset(10.0, 0.0, 0.5, 10.0, 0.0, 0.5) == 0.0
+    # sin intervalo no se puede calcular
+    assert dj_mixer.beat_phase_offset(1.0, 0.0, 0.0, 1.0, 0.0, 0.5) == 0.0
+
+
+def test_start_on_beat_espera_la_fase(monkeypatch):
+    monkeypatch.setattr(dj_mixer.beatdetect, 'peek',
+                        lambda path: {'bpm': 120.0, 'offset': 0.0})
+    mixer = _fake_mixer()
+    old, new = mixer.deck_a, mixer.deck_b
+    old.track_info = {'path': '/vieja.mp3'}
+    old.speed = 1.0
+    new.speed = 1.0
+    # fase 0.4 al principio; luego 0.0, que es la fase de entrada pedida
+    positions = iter([10.2, 10.0])
+    old.get_time_pos = lambda: next(positions, 10.0)
+    assert mixer._start_on_beat(old, new, '/nueva.mp3', 0.0,
+                                mixer.fade_token) is True
+    assert new.paused is False
+
+
+def test_start_on_beat_sin_datos_despausa_ya(monkeypatch):
+    monkeypatch.setattr(dj_mixer.beatdetect, 'peek', lambda path: None)
+    mixer = _fake_mixer()
+    new = mixer.deck_b
+    new.paused = True
+    assert mixer._start_on_beat(mixer.deck_a, new, '/nueva.mp3', 0.0,
+                                mixer.fade_token) is True
+    assert new.paused is False
+
+
+def test_start_on_beat_aborta_si_otro_fade_manda(monkeypatch):
+    monkeypatch.setattr(dj_mixer.beatdetect, 'peek',
+                        lambda path: {'bpm': 120.0, 'offset': 0.0})
+    mixer = _fake_mixer()
+    old, new = mixer.deck_a, mixer.deck_b
+    old.track_info = {'path': '/vieja.mp3'}
+    new.paused = True
+    mixer.fade_token = 7
+    assert mixer._start_on_beat(old, new, '/nueva.mp3', 0.0, 6) is False
+    assert new.paused is False
+
+
+def test_reinicia_mpv_muerto_solo_una_vez():
+    mixer = _fake_mixer()
+    mixer._alive_lock = threading.Lock()
+    mixer._alive_checked = 0.0
+    mixer.ALIVE_CHECK_SECS = 60
+
+    class _Muerto:
+        def poll(self):
+            return 1
+
+    restarted = []
+    mixer.deck_a.proc = _Muerto()
+    mixer.deck_a.restart = lambda: restarted.append('a')
+    mixer.deck_b.proc = None
+    mixer._ensure_decks_alive()
+    mixer._ensure_decks_alive()      # throttled: no reinicia dos veces
+    assert restarted == ['a']
+
+
+def test_restart_reanuda_la_pista(monkeypatch):
+    deck = MPVDeck("A", "/tmp/no_existe.sock")
+    deck.current_file = "/tema.mp3"
+    deck.last_pos = 42.0
+    deck.speed = 1.02
+    deck.bass_db = -18.0
+    deck.pct = 0.5
+    calls = []
+    monkeypatch.setattr(deck, "quit", lambda: calls.append("quit"))
+    monkeypatch.setattr(deck, "start", lambda: calls.append("start"))
+    monkeypatch.setattr(deck, "is_paused", lambda: False)
+    monkeypatch.setattr(deck, "load", lambda p, start_paused=False, start=0.0:
+                        calls.append(("load", p, start)))
+    monkeypatch.setattr(deck, "set_speed", lambda v: calls.append(("speed", v)))
+    monkeypatch.setattr(deck, "set_bass_cut", lambda v=0.0: calls.append(("bass", v)))
+    monkeypatch.setattr(deck, "refresh_af", lambda: calls.append("af"))
+    monkeypatch.setattr(deck, "set_volume", lambda v: calls.append(("vol", v)))
+    assert deck.restart() is True
+    assert calls[:3] == ["quit", "start", ("load", "/tema.mp3", 42.0)]
+    assert ("speed", 1.02) in calls
+    assert ("bass", -18.0) in calls
+    assert ("vol", 50.0) in calls

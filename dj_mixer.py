@@ -51,6 +51,27 @@ def mix_due(status, crossfade_sec, outro_start=None):
     return outro > 0 and pos >= outro and dur - pos > lookahead
 
 
+def beat_phase_offset(old_pos, old_offset, old_interval, new_pos, new_offset, new_interval):
+    """Segundos a mover la entrante para alinear su beat con el de la saliente.
+
+    La fase es periodica: el error se lleva al rango [-medio beat, +medio
+    beat], que es la correccion mas corta posible.
+    """
+    try:
+        old_interval = float(old_interval)
+        new_interval = float(new_interval)
+        if old_interval <= 0 or new_interval <= 0:
+            return 0.0
+        old_phase = ((float(old_pos) - float(old_offset)) / old_interval) % 1.0
+        new_phase = ((float(new_pos) - float(new_offset)) / new_interval) % 1.0
+    except (TypeError, ValueError):
+        return 0.0
+    error = (old_phase - new_phase) % 1.0
+    if error > 0.5:
+        error -= 1.0
+    return error * new_interval
+
+
 def harmonic_crossfade(old_track, new_track, requested):
     """Acorta el fundido si las tonalidades chocan (rueda Camelot).
 
@@ -177,6 +198,8 @@ class MPVDeck:
         if opts:
             cmd.append(",".join(opts))
         self.send_command(cmd)
+        # `loadfile` no limpia el pause de la pista anterior: se fija siempre.
+        self.set_property("pause", bool(start_paused))
 
     def stop(self):
         self.send_command(["stop"])
@@ -286,6 +309,39 @@ class MPVDeck:
             except Exception:
                 pass
 
+    def is_alive(self):
+        """True si el proceso de mpv sigue vivo."""
+        return self.proc is not None and self.proc.poll() is None
+
+    def restart(self):
+        """Relanza mpv y reanuda donde iba, con su tempo y filtros.
+
+        Si mpv muere (OOM, kill, crash) el deck quedaba mudo para siempre;
+        asi la musica sigue sola en la ultima posicion conocida.
+        """
+        filepath = self.current_file
+        pos = float(self.last_pos or 0.0)
+        speed = float(self.speed or 1.0)
+        bass = float(self.bass_db or 0.0)
+        pct = float(self.pct or 0.0)
+        paused = False
+        try:
+            paused = bool(self.is_paused())
+        except Exception:
+            pass
+        self.quit()
+        self.sock = None
+        self._buf = b""
+        self.start()
+        if not filepath:
+            return False
+        self.load(filepath, start_paused=paused, start=pos)
+        self.set_speed(speed)
+        self.set_bass_cut(bass)
+        self.refresh_af()
+        self.set_volume(pct * 100.0)
+        return True
+
 
 class DJMixer:
     # Beatmatch: mas de +-4% mete artefactos de time-stretch (scaletempo2).
@@ -294,6 +350,8 @@ class DJMixer:
     # Vuelta al tempo natural: pitch bend lento, no un salto audible.
     SETTLE_SECS = 10.0
     SETTLE_STEP = 0.25
+    # Cada cuanto se revisa si mpv sigue vivo (sin IPC, solo poll()).
+    ALIVE_CHECK_SECS = 2.0
 
     def __init__(self):
         tmp = tempfile.gettempdir()
@@ -309,6 +367,8 @@ class DJMixer:
         self.voice_lock = threading.Lock()
         self.fade_token = 0
         self.fade_lock = threading.Lock()
+        self._alive_lock = threading.Lock()
+        self._alive_checked = 0.0
         # fade: solo equal-power | bass: fade + bass swap | beat: + beatmatch
         self.mix_mode = 'beat'
 
@@ -428,6 +488,75 @@ class DJMixer:
         if data:
             track_info.update(data)
 
+    def _start_on_beat(self, old_deck, new_deck, new_path, start, token):
+        """Espera al beat de la saliente y arranca ahi la entrante.
+
+        La entrante se carga pausada en la fase que calculo `sync_plan`; se
+        despausa cuando la saliente llega a esa misma fase. Evita seeks
+        (mpv los aplica al demuxer y la posicion audible va con buffer).
+        Devuelve False si otro crossfade invalido este.
+        """
+        target = None
+        old_interval = None
+        old_off = 0.0
+        try:
+            old_path = (getattr(old_deck, 'track_info', None) or {}).get('path')
+            old_beat = beatdetect.peek(old_path) if old_path else None
+            new_beat = beatdetect.peek(new_path) if new_path else None
+            old_bpm = float(old_beat.get('bpm'))
+            new_bpm = float(new_beat.get('bpm'))
+            old_speed = float(getattr(old_deck, 'speed', 1.0) or 1.0)
+            if old_bpm > 0 and new_bpm > 0:
+                old_off = float(old_beat.get('offset') or 0.0)
+                new_off = float(new_beat.get('offset') or 0.0)
+                old_interval = 60.0 / (old_bpm * old_speed)
+                # `start` esta en tiempo de pista de la entrante: su fase se
+                # calcula con el intervalo natural (sin el ratio de tempo).
+                new_interval = 60.0 / new_bpm
+                target = ((float(start) - new_off) / new_interval) % 1.0
+        except (TypeError, ValueError, AttributeError):
+            target = None
+        if target is not None and old_interval:
+            deadline = time.monotonic() + old_interval * 1.05
+            while time.monotonic() < deadline:
+                with self.fade_lock:
+                    if token != self.fade_token:
+                        new_deck.pause(False)
+                        return False
+                try:
+                    pos = float(old_deck.get_time_pos())
+                except Exception:
+                    break
+                phase = ((pos - old_off) / old_interval) % 1.0
+                distance = (target - phase) % 1.0
+                if distance <= 0.02 or distance >= 0.98:
+                    break
+                time.sleep(0.01)
+        new_deck.pause(False)
+        return True
+
+    def _ensure_decks_alive(self):
+        """Reinicia mpv si murio. Throttled: poll() es barato, no IPC."""
+        now = time.monotonic()
+        last = getattr(self, '_alive_checked', 0.0)
+        if now - last < self.ALIVE_CHECK_SECS:
+            return
+        lock = getattr(self, '_alive_lock', None)
+        if lock is None or not lock.acquire(False):
+            return
+        try:
+            self._alive_checked = now
+            for deck in (self.deck_a, self.deck_b):
+                proc = getattr(deck, 'proc', None)
+                if proc is None or proc.poll() is None:
+                    continue
+                try:
+                    deck.restart()
+                except Exception:
+                    pass
+        finally:
+            lock.release()
+
     def _settle_speed(self, deck, from_ratio, token):
         """Devuelve el tempo natural con un pitch bend de ~10 s.
 
@@ -446,7 +575,7 @@ class DJMixer:
     def sync_plan(self, old_deck, new_path):
         """Ratio de velocidad y segundo de entrada para beatmatch.
 
-        Si falta BPM o el ratio se va de +-6%, devuelve (1.0, 0.0) y se hace
+        Si falta BPM o el ratio se va de +-4%, devuelve (1.0, 0.0) y se hace
         un fade normal.
         """
         if not self.beat_enabled or old_deck is None or not old_deck.track_info:
@@ -511,6 +640,7 @@ class DJMixer:
 
     def play_track(self, track_info, crossfade_sec=4.0):
         """Reproduce una pista. Si ya hay una sonando, hace crossfade suave."""
+        self._ensure_decks_alive()
         filepath = track_info['path']
         self.current_track = track_info
         self._fill_key(track_info)
@@ -558,7 +688,7 @@ class DJMixer:
         old_deck.set_bass_cut(0.0)
         self._attach_gain(new_deck, filepath)
         self._apply(new_deck, 0.0)
-        new_deck.load(filepath, start=start)
+        new_deck.load(filepath, start_paused=crossfade_sec > 0, start=start)
         self.active_deck = new_deck
 
         # Sin crossfade: cambio instantaneo (el atajo X puede dejarlo en 0 s).
@@ -575,6 +705,11 @@ class DJMixer:
         old_start = max(0.0, min(1.0, getattr(old_deck, 'pct', 1.0)))
 
         def do_crossfade():
+            # La entrante se despausa en el beat de la saliente: la mezcla
+            # arranca alineada aunque la carga haya tardado.
+            if not self._start_on_beat(old_deck, new_deck, filepath, start,
+                                       token):
+                return
             steps = max(10, int(crossfade_sec * 10))  # un paso cada ~100 ms
             delay = max(0.02, crossfade_sec / steps)
             swapped = False
@@ -663,6 +798,7 @@ class DJMixer:
         return False
 
     def get_status(self):
+        self._ensure_decks_alive()
         if not self.active_deck or self.active_deck.is_idle():
             return {
                 'playing': False,

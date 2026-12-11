@@ -381,6 +381,34 @@ class DJLiviApp:
             self._lyrics = load_lrc(path)
         return line_at(self._lyrics, pos)
 
+    def _mix_chips(self, track):
+        """BPM, clave Camelot y modo de mezcla, compactos para la caja."""
+        if not track:
+            return ''
+        parts = []
+        try:
+            bpm = track.get('bpm')
+            if bpm:
+                parts.append('%.0f BPM' % float(bpm))
+        except (TypeError, ValueError):
+            pass
+        key = track.get('key')
+        camelot = track.get('camelot')
+        if not camelot and key:
+            try:
+                from track_intel import key_to_camelot
+                camelot = key_to_camelot(key)
+            except Exception:
+                camelot = None
+        if camelot:
+            parts.append(str(camelot))
+        elif key:
+            parts.append(str(key))
+        mode = getattr(getattr(self, 'mixer', None), 'mix_mode', None)
+        if mode:
+            parts.append(str(mode))
+        return ' · '.join(parts)
+
     def _np_box(self, width):
         status = self.mixer.get_status()
         track = status.get('track')
@@ -401,8 +429,11 @@ class DJLiviApp:
             bar_w = max(10, width - 22)
             body.append('  ' + self._progress_bar(pct, bar_w) + f"  {C_BOLD}{pct * 100:3.0f}%{C_RESET}")
             tail = ''
+            chips = self._mix_chips(track)
+            if chips:
+                tail += '  ' + C_VIOLET + chips + C_RESET
             if self.mood:
-                tail = '  ' + C_PINK + 'mood:' + str(self.mood) + C_RESET
+                tail += '  ' + C_PINK + 'mood:' + str(self.mood) + C_RESET
             body.append(f"  {C_CYAN}{self.format_time(pos)}{C_RESET}{C_LABEL} / {self.format_time(dur)}{C_RESET}" + tail)
         else:
             body.append(C_LABEL + 'Sin pista. Pulsa T para reproducir todo.' + C_RESET)

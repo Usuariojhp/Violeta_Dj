@@ -193,6 +193,7 @@ El puerto se controla con `VIOLETA_PORT` (por defecto `8000`).
 * **Carátulas** reales junto a cada pista y en el vinilo girando.
 * **Panel de Violeta:** chat, botones de mood (chill/energico/fiesta/enfoque), comando de voz.
 * Cada 6 s autoguarda estado y se reanuda la última pista al reiniciar.
+* Si mpv se cae (crash, OOM, kill), el deck se reinicia solo y reanuda la pista en la posición donde iba.
 
 ---
 
@@ -250,7 +251,9 @@ El bot (sesión `tg_bot`) también controla el reproductor. Requiere que el DJ e
 | `Q` | Salir |
 
 Si hay un archivo `.lrc` junto al audio, la terminal muestra la línea de letra
-sincronizada en el panel de reproducción.
+sincronizada en el panel de reproducción. Ese panel también muestra BPM, clave
+Camelot y el modo de mezcla activo (`fade` / `bass` / `beat`) cuando están
+disponibles.
 
 ### Modo explorador (`E`)
 
@@ -268,7 +271,7 @@ pistas (nunca silencio). El modo se cambia con `k` y se guarda en
 | :--- | :--- |
 | `fade` | Crossfade equal-power (cos/sin), sin bache de volumen. |
 | `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
-| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±4 %, más allá suena con artefactos) y la hace entrar en un beat alineado con la que sale. Al terminar el fundido el tempo natural vuelve con un *pitch bend* lento (~10 s), imperceptible. |
+| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±4 %, más allá suena con artefactos) y la hace entrar en un beat alineado con la que sale: la entrante se carga pausada en la fase correcta y se despausa justo en el beat de la saliente. Al terminar el fundido el tempo natural vuelve con un *pitch bend* lento (~10 s), imperceptible. |
 
 Encima del modo, el mixer decide *cuándo* y *por dónde* mezclar:
 
