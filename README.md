@@ -85,7 +85,7 @@ python3 ai_dj.py
 
 Abre el navegador en `http://localhost:5000`.
 
-**Flags útiles:** `--offline` (sin LLM, solo plantillas + Piper), `--enrich-audio` (analiza BPM/key reales con librosa, lento la 1ra vez), `--port=5001`. Con `DJ_SCAN_ROOTS=/ruta1:/ruta2` limitas el escaneo.
+**Flags útiles:** `--offline` (sin LLM, solo plantillas + Piper), `--enrich-audio` (analiza BPM y tonalidad de toda la biblioteca de una vez, en paralelo; lento la 1ra vez), `--port=5001`. Con `DJ_SCAN_ROOTS=/ruta1:/ruta2` limitas el escaneo.
 
 ### El cerebro (opcional pero recomendado)
 
@@ -306,6 +306,13 @@ numpy + ffmpeg. Si ninguno está disponible (Termux mínimo), el modo `beat`
 cae automáticamente a `bass`. La primera vez que suena una pista puede no
 tener BPM todavía; a partir de la siguiente transición ya está cacheado
 (el terminal preanaliza la próxima).
+
+La **tonalidad** (para la mezcla armónica) se estima sin dependencias
+nuevas: se lee el tag `initialkey`/`TKEY` si existe y, si no, se calcula el
+croma de dos tramos con numpy + ffmpeg (rechaza ruido y resultados
+ambiguos). Se analiza en segundo plano al vuelo, así que no hace falta
+pasar `--enrich-audio`; ese flag solo adelanta el análisis de toda la
+biblioteca.
 
 ---
 

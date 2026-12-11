@@ -403,9 +403,30 @@ class DJMixer:
         threading.Thread(target=work, daemon=True).start()
 
     def prefetch(self, path):
-        """Preanaliza BPM y sonoridad en segundo plano (no bloquea)."""
+        """Preanaliza BPM, sonoridad y tonalidad en segundo plano (no bloquea)."""
         beatdetect.prefetch(path)
         loudness.prefetch(path)
+        try:
+            from track_intel import prefetch_key
+            prefetch_key(path)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _fill_key(track_info):
+        """Completa key/camelot con lo ya analizado en segundo plano."""
+        if not track_info or track_info.get("camelot"):
+            return
+        path = track_info.get("path")
+        if not path:
+            return
+        try:
+            from track_intel import cached_key
+            data = cached_key(path)
+        except Exception:
+            return
+        if data:
+            track_info.update(data)
 
     def _settle_speed(self, deck, from_ratio, token):
         """Devuelve el tempo natural con un pitch bend de ~10 s.
@@ -492,6 +513,7 @@ class DJMixer:
         """Reproduce una pista. Si ya hay una sonando, hace crossfade suave."""
         filepath = track_info['path']
         self.current_track = track_info
+        self._fill_key(track_info)
         self.prefetch(filepath)
 
         # Si no hay musica sonando, arrancar directo
@@ -508,6 +530,7 @@ class DJMixer:
 
         old_deck = self.active_deck
         new_deck = self.get_next_deck()
+        self._fill_key(old_deck.track_info)
 
         # Claves incompatibles (Camelot): fundido mas corto para que no roce.
         crossfade_sec = harmonic_crossfade(old_deck.track_info, track_info,

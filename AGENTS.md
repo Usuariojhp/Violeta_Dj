@@ -9,7 +9,7 @@ para cualquier agente que trabaje en este repo.
 ```bash
 python3 web_dj.py            # UI web recomendada (http://localhost:5000)
 python3 web_dj.py --offline  # sin LLM: solo plantillas + Piper
-python3 web_dj.py --enrich-audio  # analiza BPM/key real con librosa (lento)
+python3 web_dj.py --enrich-audio  # analiza BPM/tonalidad de todo (lento, en paralelo)
 python3 ai_dj.py             # interfaz de terminal
 ```
 
@@ -24,7 +24,7 @@ Tests: `python3 -m pytest tests/ -q`
 | `dj_commentator.py` | Guiones de Violeta. Delega en el cerebro LLM, con fallback a plantillas. Voz Edge-TTS (configurable) y Piper offline. |
 | `dj_brain.py` | Cerebro LLM multi-proveedor (google / groq / openrouter). Sin keys -> modo plantillas. Lee `.env`. |
 | `dotenv_lite.py` | Carga `.env` sin dependencias (sustituye a python-dotenv). |
-| `track_intel.py` | Metadatos (mutagen), BPM/key opcional (librosa), cache en ~/.cache/violeta. |
+| `track_intel.py` | Metadatos (mutagen), BPM (librosa opcional) y tonalidad por croma sin librosa, cache en ~/.cache/ai_dj. |
 | `lyrics_lrc.py` | Lee letras `.lrc` junto al audio y resuelve la linea activa por segundo. |
 | `loudness.py` | Normalizacion de volumen por pista con LUFS (EBU R128 via ffmpeg) y cache en ~/.cache/violeta. |
 | `beatdetect.py` | BPM, primer beat e intro/outro (librosa o numpy+ffmpeg) para el beatmatch, con cache. |

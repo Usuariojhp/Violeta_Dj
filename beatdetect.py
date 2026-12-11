@@ -15,6 +15,7 @@ import threading
 
 CACHE_PATH = os.path.join(os.path.expanduser("~/.cache/violeta"), "beats.json")
 CACHE_VERSION = 3  # v3: outro mas largo y detecta fades finales cortos
+STRUCT_VERSION = 3  # version de las heuristicas de intro/outro (v2 se recalcula solo)
 BPM_MIN = 75.0
 BPM_MAX = 170.0
 SAMPLE_SECS = 60.0
@@ -285,6 +286,21 @@ def _structure(path, duration, head=45.0, tail=150.0):
     return intro_end, outro_start
 
 
+def _structure_fields(path, duration):
+    """intro_end / outro_start normalizados (o None) para la cache."""
+    try:
+        intro_end, outro_start = _structure(path, duration)
+    except Exception:
+        intro_end, outro_start = None, None
+    if intro_end is not None and intro_end >= 1.0:
+        intro_end = round(intro_end, 2)
+    else:
+        intro_end = None
+    if outro_start is not None:
+        outro_start = round(outro_start, 2)
+    return {"intro_end": intro_end, "outro_start": outro_start}
+
+
 def analyze(path):
     """Analiza una pista (bloquea 1-3 s). Devuelve dict o None."""
     if not path or not os.path.isfile(path):
@@ -296,21 +312,24 @@ def analyze(path):
         result = _analyze_fast(path, offset)
     if result is None:
         return None
+    # La duracion se guarda para poder recalcular solo la estructura sin
+    # pasar otra vez por ffprobe.
+    if duration:
+        result["duration"] = round(duration, 2)
     # Estructura aparte: la muestra de BPM arranca al 30% y no ve intro/outro.
-    try:
-        intro_end, outro_start = _structure(path, duration)
-    except Exception:
-        intro_end, outro_start = None, None
-    if intro_end is not None and intro_end >= 1.0:
-        result["intro_end"] = round(intro_end, 2)
-    if outro_start is not None:
-        result["outro_start"] = round(outro_start, 2)
+    result.update(_structure_fields(path, duration))
     return result
 
 
 def _entry_valid(entry, path):
+    """Entrada usable por su stamp y BPM. v2 sigue sirviendo: su estructura
+    es mas conservadora, pero el BPM y el offset son los mismos."""
     return isinstance(entry, dict) and entry.get("stamp") == _stamp(path) \
-        and entry.get("bpm") and entry.get("version") == CACHE_VERSION
+        and entry.get("bpm") and entry.get("version") in (2, CACHE_VERSION)
+
+
+def _struct_fresh(entry):
+    return (entry or {}).get("struct_version") == STRUCT_VERSION
 
 
 def peek(path):
@@ -325,16 +344,28 @@ def peek(path):
 def get(path):
     """Cache o analisis nuevo (bloquea). Los analisis se serializan."""
     hit = peek(path)
-    if hit is not None:
+    if hit is not None and _struct_fresh(hit):
         return hit
     with _analysis_lock:
         hit = peek(path)
-        if hit is not None:
+        if hit is not None and _struct_fresh(hit):
             return hit
-        result = analyze(path)
-        if result is None:
-            return None
-        entry = dict(result, stamp=_stamp(path), version=CACHE_VERSION)
+        if hit is not None:
+            # Entrada de una version anterior: el BPM y el offset sirven,
+            # solo se recalculan intro/outro (mucho mas barato que reanalizar).
+            duration = hit.get("duration") or _duration(path)
+            entry = dict(hit)
+            entry.update(_structure_fields(path, duration))
+            if duration:
+                entry["duration"] = round(duration, 2)
+            entry["version"] = CACHE_VERSION
+            entry["struct_version"] = STRUCT_VERSION
+        else:
+            result = analyze(path)
+            if result is None:
+                return None
+            entry = dict(result, stamp=_stamp(path), version=CACHE_VERSION,
+                         struct_version=STRUCT_VERSION)
         with _lock:
             cache = _load_cache()
             cache[path] = entry
@@ -344,7 +375,10 @@ def get(path):
 
 def prefetch(path):
     """Analiza en segundo plano (una sola vez por ruta)."""
-    if not path or peek(path) is not None:
+    if not path:
+        return
+    hit = peek(path)
+    if hit is not None and _struct_fresh(hit):
         return
     with _lock:
         if path in _inflight:

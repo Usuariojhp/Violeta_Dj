@@ -403,3 +403,20 @@ def test_gain_se_aplica_si_la_pista_acaba_de_empezar(monkeypatch):
     mixer._attach_gain(deck, "/temprano.mp3")
     time.sleep(0.2)
     assert deck.gain_db == 5.0
+
+
+def test_play_track_completa_clave_desde_la_cache(monkeypatch):
+    import track_intel
+    monkeypatch.setattr(dj_mixer.beatdetect, "prefetch", lambda p: None)
+    monkeypatch.setattr(dj_mixer.loudness, "prefetch", lambda p: None)
+    monkeypatch.setattr(track_intel, "prefetch_key", lambda p: None)
+    monkeypatch.setattr(track_intel, "cached_key",
+                        lambda p: {"key": "A minor", "camelot": "8A"}
+                        if p == "/nueva.mp3" else None)
+    mixer = _fake_mixer()
+    mixer.play_track({"path": "/vieja.mp3"}, crossfade_sec=0)
+    mixer.play_track({"path": "/nueva.mp3"}, crossfade_sec=0)
+    assert mixer.deck_b.track_info["camelot"] == "8A"
+
+    # una clave ya presente no se pisa
+    mixer._fill_key({"path": "/nueva.mp3", "camelot": "8B"})

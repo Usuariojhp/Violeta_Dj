@@ -106,3 +106,26 @@ def test_structure_detecta_fade_final_corto(tmp_path):
     _intro, outro = beatdetect._structure(str(audio), 60.0)
     assert outro is not None
     assert abs(outro - 57.5) <= 1.5
+
+
+def test_entrada_v2_conserva_bpm_y_solo_recalcula_estructura(tmp_path, monkeypatch):
+    audio = tmp_path / "v2.wav"
+    audio.write_bytes(b"x")
+    entry = {"stamp": beatdetect._stamp(str(audio)), "version": 2,
+             "bpm": 128.0, "offset": 1.0, "outro_start": 10.0}
+    cache = {str(audio): entry}
+    monkeypatch.setattr(beatdetect, "_load_cache", lambda: cache)
+    monkeypatch.setattr(beatdetect, "_save_cache", lambda c: None)
+    monkeypatch.setattr(beatdetect, "_duration", lambda p: 200.0)
+    monkeypatch.setattr(beatdetect, "_structure", lambda p, d: (3.0, 150.0))
+    called = []
+    monkeypatch.setattr(beatdetect, "analyze", lambda p: called.append(p))
+
+    # peek sirve el BPM viejo (no se pierde el beatmatch)
+    assert beatdetect.peek(str(audio))["bpm"] == 128.0
+    fresh = beatdetect.get(str(audio))
+    assert called == []                      # no se reanaliza el BPM
+    assert fresh["bpm"] == 128.0
+    assert fresh["outro_start"] == 150.0     # estructura nueva
+    assert fresh["struct_version"] == beatdetect.STRUCT_VERSION
+    assert cache[str(audio)]["outro_start"] == 150.0
