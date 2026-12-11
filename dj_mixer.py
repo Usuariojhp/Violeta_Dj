@@ -39,8 +39,9 @@ def mix_due(status, crossfade_sec, outro_start=None):
     pos = float(status.get('pos') or 0.0)
     if not status.get('playing') or dur <= 8:
         return False
-    xf_quick = min(crossfade_sec or 0.0, 3.0)
-    lookahead = min(xf_quick + 1.0, 5.0)
+    # El lookahead debe cubrir el crossfade real: si el fundido dura 8 s y
+    # se dispara a 4 s del final, la saliente se queda sin musica a mitad.
+    lookahead = min(max(float(crossfade_sec or 0.0), 1.0) + 1.0, 12.0)
     if dur - pos <= lookahead:
         return True
     try:
@@ -85,6 +86,8 @@ class MPVDeck:
         self.pct = 0.0
         self.speed = 1.0
         self.track_info = None
+        self.last_pos = 0.0          # ultima posicion conocida (sin IPC extra)
+        self.last_dur = 0.0
         self._rid = 0
         self._buf = b""
 
@@ -285,6 +288,13 @@ class MPVDeck:
 
 
 class DJMixer:
+    # Beatmatch: mas de +-4% mete artefactos de time-stretch (scaletempo2).
+    BEAT_RATIO_MIN = 0.96
+    BEAT_RATIO_MAX = 1.04
+    # Vuelta al tempo natural: pitch bend lento, no un salto audible.
+    SETTLE_SECS = 10.0
+    SETTLE_STEP = 0.25
+
     def __init__(self):
         tmp = tempfile.gettempdir()
         self.deck_a = MPVDeck("Deck A", os.path.join(tmp, "livi_deck_a.sock"))
@@ -376,6 +386,15 @@ class DJMixer:
             with self.fade_lock:
                 if deck.current_file != filepath:
                     return
+                try:
+                    pos = deck.get_time_pos()
+                except Exception:
+                    pos = 0.0
+                if pos > 1.5:
+                    # La medicion llego con la pista ya avanzada: cambiar la
+                    # ganancia aqui se oye como un salto de volumen a mitad
+                    # de cancion. Queda cacheada para la proxima.
+                    return
                 deck.gain_db = measured
                 # Cambia la ganancia en la cadena de filtros (antes del
                 # limitador); el nivel de fade del deck no se toca.
@@ -387,6 +406,21 @@ class DJMixer:
         """Preanaliza BPM y sonoridad en segundo plano (no bloquea)."""
         beatdetect.prefetch(path)
         loudness.prefetch(path)
+
+    def _settle_speed(self, deck, from_ratio, token):
+        """Devuelve el tempo natural con un pitch bend de ~10 s.
+
+        Se hace despues del fundido (la saliente ya esta muda) y en pasos
+        de ~0.1%, para que no se perciba el cambio. Un salto seco a 1.0
+        con la pista a volumen pleno sonaba a tiron.
+        """
+        steps = max(8, int(self.SETTLE_SECS / self.SETTLE_STEP))
+        for i in range(1, steps + 1):
+            with self.fade_lock:
+                if token != self.fade_token:
+                    return
+                deck.set_speed(from_ratio + (1.0 - from_ratio) * i / steps)
+            time.sleep(self.SETTLE_STEP)
 
     def sync_plan(self, old_deck, new_path):
         """Ratio de velocidad y segundo de entrada para beatmatch.
@@ -410,7 +444,8 @@ class DJMixer:
             return 1.0, 0.0
         old_speed = float(getattr(old_deck, 'speed', 1.0) or 1.0)
         ratio = (old_bpm * old_speed) / new_bpm
-        if ratio < 0.94 or ratio > 1.06:
+        # +-4%: mas alla, scaletempo2 mete artefactos sobre todo en voces.
+        if ratio < self.BEAT_RATIO_MIN or ratio > self.BEAT_RATIO_MAX:
             return 1.0, 0.0
         if abs(ratio - 1.0) < 0.003:
             ratio = 1.0
@@ -478,6 +513,13 @@ class DJMixer:
         crossfade_sec = harmonic_crossfade(old_deck.track_info, track_info,
                                            crossfade_sec)
 
+        # Si queda menos musica que el fundido pedido, se acorta: la saliente
+        # llegaria al final y el fundido seguiria sobre silencio (bache).
+        remaining = max(0.0, getattr(old_deck, 'last_dur', 0.0)
+                        - getattr(old_deck, 'last_pos', 0.0))
+        if remaining > 0:
+            crossfade_sec = min(crossfade_sec, max(1.5, remaining - 0.5))
+
         # Invalidar cualquier crossfade anterior en curso
         with self.fade_lock:
             self.fade_token += 1
@@ -513,7 +555,6 @@ class DJMixer:
             steps = max(10, int(crossfade_sec * 10))  # un paso cada ~100 ms
             delay = max(0.02, crossfade_sec / steps)
             swapped = False
-            speed_restored = abs(ratio - 1.0) <= 0.002
             for i in range(1, steps + 1):
                 with self.fade_lock:
                     # Si llego un nuevo crossfade, cedemos el control de los decks
@@ -527,12 +568,6 @@ class DJMixer:
                         old_deck.set_bass_cut(-18.0)
                         new_deck.set_bass_cut(0.0)
                         swapped = True
-                    # Tempo natural en el ultimo tramo: un solo cambio cuando la
-                    # saliente ya casi no se oye. Antes se hacia una rampa de
-                    # 1.2 s a volumen pleno y sonaba "rayada".
-                    if not speed_restored and i >= steps - max(1, steps // 8):
-                        new_deck.set_speed(1.0)
-                        speed_restored = True
                 time.sleep(delay)
             with self.fade_lock:
                 if token != self.fade_token:
@@ -540,8 +575,10 @@ class DJMixer:
                 old_deck.stop()
                 old_deck.set_speed(1.0)
                 old_deck.set_bass_cut(0.0)
-                if not speed_restored:
-                    new_deck.set_speed(1.0)
+            # El tempo de la entrante vuelve a 1.0 despues del fundido, con un
+            # pitch bend lento: un salto seco a volumen pleno se oia "rayado".
+            if abs(ratio - 1.0) > 0.002:
+                self._settle_speed(new_deck, ratio, token)
 
         t = threading.Thread(target=do_crossfade, daemon=True)
         t.start()
@@ -616,6 +653,10 @@ class DJMixer:
         pos = self.active_deck.get_time_pos()
         dur = self.active_deck.get_duration()
         paused = self.active_deck.is_paused()
+        # Se guarda para que play_track pueda acortar el fundido sin otra
+        # consulta al socket (el hilo del mixer no debe bloquearse).
+        self.active_deck.last_pos = pos
+        self.active_deck.last_dur = dur
 
         return {
             'playing': True,

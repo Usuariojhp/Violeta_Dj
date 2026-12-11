@@ -1499,6 +1499,7 @@ class DJLiviController:
             self.state['shuffle'] = self.shuffle_mode
             self.state['voice_enabled'] = self.voice_enabled
             self.state['crossfade_sec'] = self.crossfade_sec
+            self.state['volume'] = self.mixer.master_volume
             self.state['favorites'] = sorted(self.favorites)
             self.state['last_context'] = self.context_name
             status = self.mixer.get_status()
@@ -1721,10 +1722,11 @@ class DJLiviController:
                     self.queue_index = 0
                 if self.current_queue:
                     self.mixer.play_track(self.current_queue[0],
-                                          crossfade_sec=min(self.crossfade_sec, 3.0))
+                                          crossfade_sec=self.crossfade_sec)
             return
 
-        crossfade = min(self.crossfade_sec, 3.0) if quick else self.crossfade_sec
+        # El avance automatico respeta el crossfade configurado (8 s, etc.).
+        crossfade = self.crossfade_sec
         self.mixer.play_track(next_track, crossfade_sec=crossfade)
         self.status_msg = f"{next_track.get('title') or next_track.get('filename')}"
         self._prefetch_beats_next()
@@ -1956,9 +1958,9 @@ class DJLiviController:
         elif action == 'resume':
             self.mixer.toggle_pause()
         elif action == 'volume_up':
-            self.mixer.set_volume(90)
+            self.mixer.set_master_volume(self.mixer.master_volume + 10)
         elif action == 'volume_down':
-            self.mixer.set_volume(30)
+            self.mixer.set_master_volume(self.mixer.master_volume - 10)
         else:
             status = self.get_info()
             reply = self.brain.chat_reply(text, status) or \

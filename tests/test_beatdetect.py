@@ -75,3 +75,34 @@ def test_structure_con_audio_real(tmp_path):
     intro_end, outro_start = beatdetect._structure(str(audio), 20.0)
     assert abs(intro_end - 3.0) <= 1.5
     assert abs(outro_start - 15.0) <= 1.5
+
+
+def _make_track(path, duration, loud_until):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("sin ffmpeg")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+         "-i", "sine=frequency=440:duration=%d" % duration,
+         "-af", "volume='if(lt(t,%s),1,0.03)':eval=frame" % loud_until,
+         "-ac", "1", "-ar", "8000", str(path)], check=True)
+
+
+def test_structure_detecta_outro_largo(tmp_path):
+    pytest.importorskip("numpy")
+    audio = tmp_path / "largo.wav"
+    # 240 s con outro de 90 s: antes la ventana de 45 s no lo veia.
+    _make_track(audio, 240, 150)
+    _intro, outro = beatdetect._structure(str(audio), 240.0)
+    assert abs(outro - 150.0) <= 2.0
+
+
+def test_structure_detecta_fade_final_corto(tmp_path):
+    pytest.importorskip("numpy")
+    audio = tmp_path / "corto.wav"
+    # Fade de 2.5 s al final: la racha de 3 s no lo ve, la de 1.5 s si.
+    _make_track(audio, 60, 57.5)
+    _intro, outro = beatdetect._structure(str(audio), 60.0)
+    assert outro is not None
+    assert abs(outro - 57.5) <= 1.5

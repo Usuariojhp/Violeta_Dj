@@ -14,7 +14,7 @@ import subprocess
 import threading
 
 CACHE_PATH = os.path.join(os.path.expanduser("~/.cache/violeta"), "beats.json")
-CACHE_VERSION = 2  # v2: agrega intro_end / outro_start
+CACHE_VERSION = 3  # v3: outro mas largo y detecta fades finales cortos
 BPM_MIN = 75.0
 BPM_MAX = 170.0
 SAMPLE_SECS = 60.0
@@ -197,20 +197,23 @@ def find_intro_end(rms, win_secs, frac=0.5, hold=4):
     return None
 
 
-def find_outro_start(rms, win_secs, tail_start, frac=0.5, hold=6):
+def find_outro_start(rms, win_secs, tail_start, frac=0.35, hold=6):
     """Segundo (absoluto) donde empieza la cola final baja de la pista.
 
     Mira la envolvente desde el final hacia atras: cuando se corta una
     racha de al menos `hold` ventanas bajas, ahi empieza el outro.
+
+    La referencia es la ventana mas fuerte del tramo decodificado y no la
+    mediana: si el outro ocupa la mayor parte de la ventana, la mediana ya
+    es "bajo" y no hay contraste para encontrarlo.
     """
     values = [float(v) for v in rms]
     if not values or win_secs <= 0:
         return None
-    ordered = sorted(values)
-    median = ordered[len(ordered) // 2]
-    if median <= 0:
+    ref = max(values)
+    if ref <= 0:
         return None
-    threshold = median * frac
+    threshold = ref * frac
     run = 0
     for i in range(len(values) - 1, -1, -1):
         if values[i] < threshold:
@@ -243,7 +246,7 @@ def _decode(path, start, secs, sr=8000):
         return None
 
 
-def _structure(path, duration, head=45.0, tail=45.0):
+def _structure(path, duration, head=45.0, tail=150.0):
     """(intro_end, outro_start) aproximados por energia. (None, None) sin numpy."""
     try:
         import numpy as np  # noqa: F401
@@ -261,6 +264,9 @@ def _structure(path, duration, head=45.0, tail=45.0):
             intro_end = find_intro_end(rms, win)
 
     outro_start = None
+    # Hasta 150 s: hay que ver la parte fuerte posterior al outro para
+    # ubicar donde empieza (si solo se decodifica lo bajo, no hay corte que
+    # marcar). Antes eran 45 s y los outros largos quedaban fuera.
     tail_len = min(tail, duration)
     tail_start = max(0.0, duration - tail_len)
     raw = _decode(path, tail_start, tail_len)
@@ -268,6 +274,13 @@ def _structure(path, duration, head=45.0, tail=45.0):
         rms, win = _rms_windows(raw, sr, hop)
         if rms is not None:
             outro_start = find_outro_start(rms, win, tail_start)
+            if outro_start is None:
+                # Fade final de menos de 3 s: se reintenta con racha de 1.5 s.
+                outro_start = find_outro_start(rms, win, tail_start, hold=3)
+    # Un outro en la primera mitad no es un outro: seria un puente tranquilo
+    # y adelantaria el avance automatico a media cancion.
+    if outro_start is not None and outro_start < duration * 0.5:
+        outro_start = None
 
     return intro_end, outro_start
 

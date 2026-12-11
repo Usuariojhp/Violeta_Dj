@@ -224,7 +224,7 @@ def test_reencadenar_fade_no_hace_picos():
 def test_sync_plan_empareja_bpm(monkeypatch):
     def fake_peek(path):
         if path == '/vieja.mp3':
-            return {'bpm': 126.0, 'offset': 0.5}
+            return {'bpm': 124.0, 'offset': 0.5}
         if path == '/nueva.mp3':
             return {'bpm': 120.0, 'offset': 0.25}
         return None
@@ -235,7 +235,7 @@ def test_sync_plan_empareja_bpm(monkeypatch):
     old.track_info = {'path': '/vieja.mp3'}
     old.speed = 1.0
     ratio, start = mixer.sync_plan(old, '/nueva.mp3')
-    assert abs(ratio - (126.0 / 120.0)) < 1e-9
+    assert abs(ratio - (124.0 / 120.0)) < 1e-9
     assert 0.25 <= start <= 0.25 + 60.0 / 120.0
 
 
@@ -311,19 +311,95 @@ def test_sync_plan_entra_despues_de_la_intro(monkeypatch):
     assert 8.0 - 1e-9 <= start <= 8.5 + 1e-9
 
 
-def test_tempo_vuelve_en_un_solo_cambio_al_final(monkeypatch):
+def test_tempo_vuelve_con_pitch_bend_lento(monkeypatch):
     monkeypatch.setattr(dj_mixer.beatdetect, "peek", lambda path: {
         "/a.mp3": {"bpm": 124.0, "offset": 0.0},
         "/b.mp3": {"bpm": 120.0, "offset": 0.0},
     }.get(path))
     mixer = _fake_mixer()
+    mixer.SETTLE_SECS = 0.8
+    mixer.SETTLE_STEP = 0.1
     mixer.play_track({"path": "/a.mp3"}, crossfade_sec=0)
     mixer.deck_a.idle = False
     mixer.deck_a.pct = 1.0
     mixer.play_track({"path": "/b.mp3"}, crossfade_sec=0.3)
-    time.sleep(0.8)
-    # ratio inicial y una sola restauracion a 1.0 (nada de rampa de 12 pasos)
-    assert mixer.deck_b.speed_calls[0] == 124.0 / 120.0
-    assert mixer.deck_b.speed_calls[-1] == 1.0
-    assert len([v for v in mixer.deck_b.speed_calls if v != 124.0 / 120.0]) == 1
+    time.sleep(0.15)
+    # durante el fundido el tempo NO se toca (antes saltaba a 1.0 al 90%)
+    assert mixer.deck_b.speed_calls == [124.0 / 120.0]
+    time.sleep(1.2)
     assert mixer.deck_b.speed == 1.0
+    # vuelve en varios pasos pequenos, no en un salto seco
+    assert len(mixer.deck_b.speed_calls) > 3
+    assert mixer.deck_b.speed_calls[-1] == 1.0
+
+
+def test_beatmatch_no_pasa_del_4_por_ciento(monkeypatch):
+    monkeypatch.setattr(dj_mixer.beatdetect, "peek", lambda path: {
+        "/vieja.mp3": {"bpm": 120.0, "offset": 0.0},
+        "/lejos.mp3": {"bpm": 126.0, "offset": 0.0},
+        "/cerca.mp3": {"bpm": 123.0, "offset": 0.0},
+    }.get(path))
+    mixer = _fake_mixer()
+    mixer.deck_a.track_info = {"path": "/vieja.mp3"}
+
+    assert mixer.sync_plan(mixer.deck_a, "/lejos.mp3") == (1.0, 0.0)
+    assert mixer.sync_plan(mixer.deck_a, "/cerca.mp3")[0] == 120.0 / 123.0
+
+
+def test_mix_due_cubre_todo_el_crossfade():
+    assert dj_mixer.mix_due({"playing": True, "dur": 100.0, "pos": 92.0}, 8.0)
+    assert not dj_mixer.mix_due({"playing": True, "dur": 100.0, "pos": 90.0}, 8.0)
+    assert dj_mixer.mix_due({"playing": True, "dur": 100.0, "pos": 96.0}, 3.0)
+    assert not dj_mixer.mix_due({"playing": True, "dur": 100.0, "pos": 95.0}, 3.0)
+
+
+def test_fundido_se_acorta_si_queda_poca_musica():
+    mixer = _fake_mixer()
+    mixer.play_track({'path': '/a.mp3'}, crossfade_sec=0)
+    mixer.deck_a.idle = False
+    mixer.deck_a.pct = 1.0
+    # Quedan 1.5 s de pista: un fundido de 8 s seguiria sobre silencio.
+    mixer.deck_a.last_dur = 20.0
+    mixer.deck_a.last_pos = 18.5
+    mixer.play_track({'path': '/b.mp3'}, crossfade_sec=8.0)
+    time.sleep(2.2)
+    assert mixer.deck_b.pct == 1.0
+    assert mixer.deck_a.stopped is True
+
+
+def test_fundido_largo_sigue_en_curso_a_los_2s():
+    mixer = _fake_mixer()
+    mixer.play_track({'path': '/a.mp3'}, crossfade_sec=0)
+    mixer.deck_a.idle = False
+    mixer.deck_a.pct = 1.0
+    mixer.deck_a.last_dur = 200.0
+    mixer.deck_a.last_pos = 30.0
+    mixer.play_track({'path': '/b.mp3'}, crossfade_sec=8.0)
+    time.sleep(2.0)
+    assert mixer.deck_b.pct < 0.5      # el fundido dura los 8 s pedidos
+    assert mixer.deck_a.stopped is False
+    mixer.fade_token += 1              # corta el hilo del test
+
+
+def test_gain_no_se_aplica_a_mitad_de_pista(monkeypatch):
+    mixer = _fake_mixer()
+    deck = mixer.deck_a
+    deck.current_file = "/tarde.mp3"
+    deck.get_time_pos = lambda: 42.0
+    monkeypatch.setattr(dj_mixer.loudness, "cached_gain_db", lambda p: None)
+    monkeypatch.setattr(dj_mixer.loudness, "gain_db", lambda p: 5.0)
+    mixer._attach_gain(deck, "/tarde.mp3")
+    time.sleep(0.2)
+    assert deck.gain_db == 0.0      # sin salto de volumen a mitad de cancion
+
+
+def test_gain_se_aplica_si_la_pista_acaba_de_empezar(monkeypatch):
+    mixer = _fake_mixer()
+    deck = mixer.deck_a
+    deck.current_file = "/temprano.mp3"
+    deck.get_time_pos = lambda: 0.2
+    monkeypatch.setattr(dj_mixer.loudness, "cached_gain_db", lambda p: None)
+    monkeypatch.setattr(dj_mixer.loudness, "gain_db", lambda p: 5.0)
+    mixer._attach_gain(deck, "/temprano.mp3")
+    time.sleep(0.2)
+    assert deck.gain_db == 5.0

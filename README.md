@@ -13,7 +13,7 @@ Reproductor de audio inteligente para **Linux** y **Android (Termux)** con arqui
 
 * **Detección total del almacenamiento:** escaneo recursivo de `/sdcard`, `~/Música`, `~/Descargas`, etc., omitiendo rutas de sistema. Caché del índice (`.library_cache.json`) con TTL y `--rescan` para forzar actualización.
 * **Crossfade continuo real:** doble consola MPV para transiciones sin silencios, con curvas equal-power (sin bache de volumen) y cambio instantaneo si se pone en 0 s.
-* **Avance automático ágil:** el salto de canción a canción usa un crossfade corto (~3 s) para que la siguiente llegue al máximo justo al terminar la anterior.
+* **Avance automático ágil:** el salto de canción a canción respeta el crossfade configurado y arranca en el outro analizado, para que la siguiente llegue al máximo justo al terminar la anterior.
 * **Navegación por carpetas o canción individual**, búsqueda por ámbito (todas / interno / externo), pista o carpeta al azar, radio infinita, temporizador de sueño, cola/historial y letras `.lrc` en la terminal.
 * **Favoritos, volumen maestro y crossfade configurables**, persistentes entre sesiones.
 * **Carátulas reales** extraídas con `mutagen` desde los archivos (caché en `covers/`).
@@ -268,13 +268,15 @@ pistas (nunca silencio). El modo se cambia con `k` y se guarda en
 | :--- | :--- |
 | `fade` | Crossfade equal-power (cos/sin), sin bache de volumen. |
 | `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
-| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±6 %) y la hace entrar en un beat alineado con la que sale. Al final del fundido devuelve el tempo natural en un solo cambio. |
+| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±4 %, más allá suena con artefactos) y la hace entrar en un beat alineado con la que sale. Al terminar el fundido el tempo natural vuelve con un *pitch bend* lento (~10 s), imperceptible. |
 
 Encima del modo, el mixer decide *cuándo* y *por dónde* mezclar:
 
 * **Disparo en el outro.** El avance automático no espera al último segundo:
-  analiza la cola de la pista (energía RMS del final) y arranca el fundido
-  cuando empieza el outro, para que el mix ocurra en la parte musical.
+  analiza hasta los últimos 150 s de la pista (energía RMS) y arranca el
+  fundido cuando empieza el outro, para que el mix ocurra en la parte musical.
+  También detecta fades finales cortos y descarta "outros" en la primera
+  mitad, que en realidad serían puentes tranquilos.
 * **Entrada después de la intro.** Si la entrante tiene una intro clara, se
   entra en el primer beat firme (hasta 20 s) sin romper la alineación de beats.
 * **Clave armónica.** Si la pista que sale y la que entra tienen claves
@@ -295,7 +297,9 @@ pueden saturar la salida.
 El **volumen se normaliza por pista con LUFS** (EBU R128, `ebur128` de
 ffmpeg), igual que Spotify: objetivo `-14 LUFS`, topes de `-14` a `+6 dB` y
 sin pasar el pico real a `-1 dBFS` (evita clipping). La medición se hace en
-segundo plano, con rampa corta al aplicarse, y queda cacheada.
+segundo plano y queda cacheada; si llega tarde (pista ya avanzada) la
+ganancia se aplica en la siguiente reproducción, para no cambiar el volumen
+a mitad de canción.
 
 El BPM se detecta con **librosa** si está instalado; si no, se estima con
 numpy + ffmpeg. Si ninguno está disponible (Termux mínimo), el modo `beat`
@@ -322,7 +326,7 @@ tener BPM todavía; a partir de la siguiente transición ya está cacheado
 
 ## Notas de rendimiento
 
-* El avance **automático** entre canciones usa un crossfade corto de máximo **3 s** para que no sientas el cambio lento; el crossfade largo (configurado con `X` o en web) aplica a saltos manuales.
+* El avance **automático** entre canciones usa el crossfade configurado (con `X` o en web, 8 s por defecto en el estado actual); si a la saliente le queda menos música que el fundido, se acorta automáticamente para no mezclar sobre silencio.
 * La voz de la **siguiente** canción se sintetiza en segundo plano mientras suena la actual (`_prefetch_next_announce`) y se reutiliza al avanzar, evitando esperas por red.
 * El BPM y la sonoridad de las próximas 2 pistas se preanalizan en segundo plano: el beatmatch y la normalización ya están listos cuando suenan (sin cambios de volumen a mitad de pista).
 * Las letras se buscan bajo demanda y quedan cacheadas.
