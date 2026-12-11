@@ -17,6 +17,9 @@ fi
 echo "[2/4] Instalando Python y MPV..."
 pkg update -y
 pkg install -y python mpv
+# Opcional, mejora el analisis en el telefono:
+#   pkg install ffmpeg python-numpy
+# Habilita normalizacion LUFS, clave por audio, intro/outro y BPM de respaldo.
 
 # 3. Instalar librerías de voz
 echo "[3/4] Instalando Edge-TTS..."
@@ -50,4 +53,6 @@ echo "================================================="
 echo "Puedes ejecutar directamente:"
 echo "  ➔ violeta-web    (Abre http://localhost:5000 con botones táctiles)"
 echo "  ➔ violeta        (Modo terminal interactivo)"
+echo ""
+echo "Opcional para clave/BPM/LUFS: pkg install ffmpeg python-numpy"
 echo "================================================="

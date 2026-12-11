@@ -147,6 +147,23 @@ Las herramientas disponibles: `dj_status`, `dj_library`, `dj_queue`, `dj_mood`, 
 ### En Android (con Termux)
 
 1. Abre **Termux**, ejecuta `bash /sdcard/violeta/install_termux.sh` y concede `termux-setup-storage` si hace falta.
+
+**Paquetes en Termux (según lo que quieras usar):**
+
+| Paquete | Habilita |
+| :--- | :--- |
+| `python`, `mpv` | Lo mínimo: reproducción, doble deck, crossfade, bass swap, ducking, reinicio de mpv y cola. |
+| `ffmpeg` | Normalización LUFS, y la decodificación para clave por audio, intro/outro y BPM de respaldo. |
+| `python-numpy` (o `pip install numpy`) | Clave por croma, marcas de intro/outro y estimación de BPM sin librosa (junto con ffmpeg). |
+| `pip install -e .` | Dependencias de Python del proyecto (mutagen para tags, requests, edge-tts, piper-tts). |
+
+```bash
+pkg install ffmpeg python-numpy     # suma clave por audio, marcas y LUFS
+pip install -e .                    # deps de Python (mutagen, requests, ...)
+```
+
+Sin `ffmpeg` o `numpy` no se rompe nada: la clave queda en `None`, no hay marcas de intro/outro y el modo `beat` cae a `bass`. `librosa` es opcional y no se recomienda en Android (pesada; solo mejora el BPM).
+
 2. Arranca todo el sistema con el launcher:
 
 ```bash
