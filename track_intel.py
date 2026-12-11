@@ -140,8 +140,8 @@ def enrich_tracks(tracks, use_audio=False, force=False):
     updated = 0
     for track in tracks:
         path = track.get("path", "")
-        key = path or track.get("filename", "?")
-        entry = cache.get(key)
+        cache_key = path or track.get("filename", "?")
+        entry = cache.get(cache_key)
         stamp = None
         try:
             st = os.stat(path)
@@ -150,7 +150,11 @@ def enrich_tracks(tracks, use_audio=False, force=False):
             stamp = None
         if entry and entry.get("stamp") == stamp and not force:
             track.update({k: entry.get(k) for k in
-                          ("duration", "genre", "bpm", "key", "energy")})
+                          ("duration", "genre", "bpm", "key", "camelot",
+                           "energy")})
+            # Caches viejas guardaban `key` sin `camelot`: se reconstruye.
+            if not track.get("camelot") and track.get("key"):
+                track["camelot"] = camelot_from_key(track["key"])
             continue
 
         try:
@@ -176,22 +180,20 @@ def enrich_tracks(tracks, use_audio=False, force=False):
             except Exception:
                 pass
 
-        bpm = key = None
+        bpm = None
+        musical_key = None
         if use_audio and os.path.isfile(path):
-            bpm, key = detect_bpm_key(path)
-            if key:
-                key_full = camelot_from_key(key)
+            bpm, musical_key = detect_bpm_key(path)
 
         if not duration and track.get("duration"):
             duration = track["duration"]
 
+        camelot = camelot_from_key(musical_key) if musical_key else None
         enriched = {"stamp": stamp, "duration": duration, "genre": genre,
-                    "bpm": bpm, "key": key}
+                    "bpm": bpm, "key": musical_key, "camelot": camelot}
         track.update(enriched)
-        if key:
-            track["camelot"] = camelot_from_key(key)
         track["energy"] = heuristic_energy(track)
-        cache[key] = dict(enriched, energy=track["energy"])
+        cache[cache_key] = dict(enriched, energy=track["energy"])
         updated += 1
 
     _save_cache(cache)

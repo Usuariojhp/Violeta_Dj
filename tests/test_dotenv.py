@@ -26,6 +26,19 @@ def test_parse_ignora_comentarios_y_export():
     assert "basura sin igual" not in data
 
 
+def test_parse_comentarios_en_linea():
+    data = dotenv_lite.parse(
+        "GOOGLE_API_KEY=abc123 # mi clave\n"
+        "TAB=valor\t# comentario\n"
+        'CON_HASH="abc # 123"\n'
+        'MIXTA="xyz" # afuera\n'
+    )
+    assert data["GOOGLE_API_KEY"] == "abc123"
+    assert data["TAB"] == "valor"
+    assert data["CON_HASH"] == "abc # 123"
+    assert data["MIXTA"] == "xyz"
+
+
 def test_load_no_pisa_el_entorno(tmp_path, monkeypatch):
     env = tmp_path / ".env"
     env.write_text("VIOLETA_TEST_KEY=del_archivo\nOTRA=uno\n", encoding="utf-8")

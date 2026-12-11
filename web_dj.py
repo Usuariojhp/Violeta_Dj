@@ -1036,9 +1036,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
         .then(() => updateStatus());
     }
 
+    let volumeTimer = null;
     function setVolume(val) {
       document.getElementById('volumeValue').innerText = val;
-      fetch('/api/set_volume?vol=' + val, { method: 'POST' });
+      // Debounce: cambiar el volumen reconstruye la cadena de filtros del
+      // deck; mandar un request por pixel satura el IPC de mpv.
+      clearTimeout(volumeTimer);
+      volumeTimer = setTimeout(function() {
+        fetch('/api/set_volume?vol=' + val, { method: 'POST' });
+      }, 140);
     }
 
     function setCrossfade(val) {
@@ -1439,9 +1445,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
 
 class DJLiviController:
-    def __init__(self, force_offline=False, rescan=False):
+    def __init__(self, force_offline=False, rescan=False, enrich_audio=False):
         self.force_offline = force_offline
         self.rescan = rescan
+        self.enrich_audio = enrich_audio
         self.state = DjState()
         self.mixer = DJMixer()
         mix_mode = self.state['mix_mode']
@@ -1510,7 +1517,8 @@ class DJLiviController:
         os.environ.setdefault('PYTHONUNBUFFERED', '1')
         self.all_tracks, self.folder_map = scan_all_device(use_cache=not self.rescan)
         try:
-            self.all_tracks, report = enrich_tracks(self.all_tracks)
+            self.all_tracks, report = enrich_tracks(
+                self.all_tracks, use_audio=self.enrich_audio)
             print(f"[OK] {report['enriched']} pistas enriquecidas con BPM/key.")
         except Exception as exc:
             print(f"[!] No se pudo enriquecer con BPM/key: {exc}")
@@ -2165,7 +2173,10 @@ class DJRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({'success': True, 'favorites': favs}).encode('utf-8'))
             return
         elif parsed.path == "/api/set_volume":
-            vol = float(qs.get('vol', [100])[0])
+            try:
+                vol = float(qs.get('vol', [100])[0])
+            except (TypeError, ValueError):
+                vol = 100.0
             controller.mixer.set_master_volume(vol)
             controller.state['volume'] = vol
             controller.state.save()
@@ -2241,9 +2252,10 @@ class DJRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(b'{"success": true}')
 
 
-def run_server(port=5000, force_offline=False, rescan=False):
+def run_server(port=5000, force_offline=False, rescan=False, enrich_audio=False):
     global controller
-    controller = DJLiviController(force_offline=force_offline, rescan=rescan)
+    controller = DJLiviController(force_offline=force_offline, rescan=rescan,
+                                  enrich_audio=enrich_audio)
 
     server_address = ('0.0.0.0', port)
     httpd = HTTPServer(server_address, DJRequestHandler)
@@ -2283,6 +2295,7 @@ def run_server(port=5000, force_offline=False, rescan=False):
 if __name__ == "__main__":
     offline_mode = "--offline" in sys.argv
     rescan_mode = "--rescan" in sys.argv
+    enrich_audio = "--enrich-audio" in sys.argv
     port = 5000
     args = sys.argv
     if "--port" in args:
@@ -2292,4 +2305,5 @@ if __name__ == "__main__":
     for arg in args:
         if arg.startswith("--port="):
             port = int(arg.split("=")[1])
-    run_server(port=port, force_offline=offline_mode, rescan=rescan_mode)
+    run_server(port=port, force_offline=offline_mode, rescan=rescan_mode,
+               enrich_audio=enrich_audio)

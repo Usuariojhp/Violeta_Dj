@@ -198,9 +198,10 @@ class DJLiviApp:
     W = 62
     H = '─'
 
-    def __init__(self, force_offline=False, rescan=False):
+    def __init__(self, force_offline=False, rescan=False, enrich_audio=False):
         self.force_offline = force_offline
         self.rescan = rescan
+        self.enrich_audio = enrich_audio
         self.state = DjState()
         self.mixer = DJMixer()
         mix_mode = self.state['mix_mode']
@@ -669,7 +670,8 @@ class DJLiviApp:
 
         # Enriquecer pistas con BPM/key y energía (opcional)
         try:
-            self.all_tracks, report = enrich_tracks(self.all_tracks)
+            self.all_tracks, report = enrich_tracks(
+                self.all_tracks, use_audio=self.enrich_audio)
             print(f"{C_GREEN}[OK] {report['enriched']} pistas enriquecidas con BPM/key.{C_RESET}")
         except Exception as exc:
             print(f"{C_YELLOW}[!] No se pudo enriquecer con BPM/key: {exc}{C_RESET}")
@@ -1403,5 +1405,7 @@ class DJLiviApp:
 if __name__ == "__main__":
     offline_mode = "--offline" in sys.argv
     rescan_mode = "--rescan" in sys.argv
-    app = DJLiviApp(force_offline=offline_mode, rescan=rescan_mode)
+    enrich_audio = "--enrich-audio" in sys.argv
+    app = DJLiviApp(force_offline=offline_mode, rescan=rescan_mode,
+                    enrich_audio=enrich_audio)
     app.run()

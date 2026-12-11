@@ -34,9 +34,19 @@ def parse(text):
         key = key.strip()
         if not key:
             continue
-        value = _strip_quotes(value.strip())
-        if value.endswith(" #") and " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
+        value = value.strip()
+        quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"')
+        if quoted:
+            # Lo entrecomillado es literal: puede contener # sin problema.
+            value = _strip_quotes(value)
+        else:
+            # Comentario en linea solo si el # va precedido de espacio.
+            for sep in (" #", "\t#"):
+                pos = value.find(sep)
+                if pos != -1:
+                    value = value[:pos]
+                    break
+            value = _strip_quotes(value.rstrip())
         data[key] = value
     return data
 
