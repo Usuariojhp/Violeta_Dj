@@ -79,7 +79,9 @@ class MPVDeck:
         self.lock = threading.Lock()
         self.current_file = None
         self.target_volume = 100
-        self.gain_db = 0.0
+        self.gain_db = 0.0          # normalizacion LUFS de la pista
+        self.master_db = 0.0        # volumen maestro expresado en dB
+        self.bass_db = 0.0          # atenuacion de graves (bass swap)
         self.pct = 0.0
         self.speed = 1.0
         self.track_info = None
@@ -218,17 +220,35 @@ class MPVDeck:
     # Proteccion de picos cuando el maestro pasa de 100 (evita clipping duro).
     LIMITER = "alimiter=limit=0.98:attack=5:release=50"
 
-    def set_bass_cut(self, db=0.0):
-        """Atenua los graves del deck (bass swap). db>=0 limpia el filtro.
+    def _af_graph(self):
+        """Cadena de filtros: ganancia, bass swap y limitador al final.
 
-        El limitador queda siempre en la cadena: con volumen maestro > 100
-        la suma de deck + ganancia de normalizacion podria recortar.
+        La ganancia de normalizacion y el volumen maestro se aplican aca
+        (no en la propiedad `volume`), asi el limitador ve la senal final:
+        subir el maestro a 150 empuja la sonoridad sin recortar de golpe.
         """
         parts = []
-        if db is not None and db < -0.1:
-            parts.append("bass=g=%.1f" % float(db))
+        try:
+            total_db = float(self.gain_db) + float(self.master_db)
+        except (TypeError, ValueError):
+            total_db = 0.0
+        if abs(total_db) >= 0.05:
+            parts.append("volume=%.2fdB" % total_db)
+        if self.bass_db < -0.1:
+            parts.append("bass=g=%.1f" % self.bass_db)
         parts.append(self.LIMITER)
-        return self.send_command(["af", "set", "lavfi=[" + ",".join(parts) + "]"])
+        return "lavfi=[" + ",".join(parts) + "]"
+
+    def refresh_af(self):
+        return self.send_command(["af", "set", self._af_graph()])
+
+    def set_bass_cut(self, db=0.0):
+        """Atenua los graves del deck (bass swap). db>=0 limpia el filtro."""
+        try:
+            self.bass_db = float(db) if db is not None else 0.0
+        except (TypeError, ValueError):
+            self.bass_db = 0.0
+        return self.refresh_af()
 
     def ramp_volume(self, target_vol, duration_sec=1.5, steps=15):
         """Sube o baja suavemente el volumen."""
@@ -305,14 +325,19 @@ class DJMixer:
         return self.mix_mode == 'beat'
 
     def _level(self, pct, deck=None):
-        """Volumen absoluto del deck: maestro x pct x ganancia de normalizacion."""
+        """Nivel de reproduccion del deck en % (0-100).
+
+        Solo el crossfade y el ducking: la normalizacion LUFS y el volumen
+        maestro viven en la cadena de filtros, antes del limitador.
+        """
         pct = max(0.0, min(1.0, pct))
-        gain = getattr(deck, 'gain_db', 0.0) if deck is not None else 0.0
+        return pct * 100.0
+
+    def _master_db(self):
         try:
-            factor = 10.0 ** (float(gain) / 20.0)
+            return 20.0 * math.log10(max(float(self.master_volume), 1.0) / 100.0)
         except (TypeError, ValueError):
-            factor = 1.0
-        return max(0.0, min(150.0, self.master_volume * pct * factor))
+            return 0.0
 
     def _apply(self, deck, pct):
         if deck is None:
@@ -320,13 +345,16 @@ class DJMixer:
         deck.pct = max(0.0, min(1.0, pct))
         # music_duck < 1 mientras habla Violeta: sin esto, cada paso del
         # crossfade devolvia la musica a volumen pleno y tapaba la voz.
-        deck.set_volume(self._level(deck.pct * self.music_duck, deck))
+        deck.set_volume(self._level(deck.pct * self.music_duck))
 
     def set_master_volume(self, vol):
         self.master_volume = max(0.0, min(150.0, float(vol)))
+        db = self._master_db()
         for deck in (self.deck_a, self.deck_b):
+            deck.master_db = db
             if deck.is_idle():
                 continue
+            deck.refresh_af()
             self._apply(deck, deck.pct)
 
     def set_volume(self, vol):
@@ -337,6 +365,7 @@ class DJMixer:
         """Aplica la normalizacion cacheada; si falta, la mide en segundo plano."""
         cached = loudness.cached_gain_db(filepath)
         deck.gain_db = cached if cached is not None else 0.0
+        deck.refresh_af()
         if cached is not None:
             return
 
@@ -348,15 +377,9 @@ class DJMixer:
                 if deck.current_file != filepath:
                     return
                 deck.gain_db = measured
-                pct = deck.pct
-            if abs(measured) < 0.5:
-                return
-            if pct < 0.5:
-                # Todavia entrando (o recien cargada): casi no se nota.
-                self._apply(deck, pct)
-            else:
-                # Ya audible: movimiento lento en vez de un salto de 0.6 s.
-                deck.ramp_volume(self._level(pct, deck), duration_sec=1.5, steps=15)
+                # Cambia la ganancia en la cadena de filtros (antes del
+                # limitador); el nivel de fade del deck no se toca.
+                deck.refresh_af()
 
         threading.Thread(target=work, daemon=True).start()
 

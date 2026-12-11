@@ -14,7 +14,7 @@ CACHE_PATH = os.path.join(os.path.expanduser("~/.cache/ai_dj"), "intel.json")
 
 # Rueda de Camelot: clase de tono -> (numero, letra) segun modo
 PITCH_CLASS = {"C": 0, "C#": 1, "D": 2, "D#": 3, "E": 4, "F": 5,
-               "F#": 6, "G": 7, "G#": 8, "A": 9, "A#": 10, "B": 10}
+               "F#": 6, "G": 7, "G#": 8, "A": 9, "A#": 10, "B": 11}
 
 GENRE_ENERGY = {
     "reggaeton": 0.95, "electro": 0.9, "techno": 0.92, "house": 0.88,

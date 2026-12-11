@@ -1,4 +1,5 @@
 """Tests del crossfade, normalizacion y beatmatch del mixer."""
+import math
 import os
 import sys
 import threading
@@ -7,7 +8,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import dj_mixer  # noqa: E402
-from dj_mixer import DJMixer, crossfade_gains  # noqa: E402
+from dj_mixer import DJMixer, MPVDeck, crossfade_gains  # noqa: E402
 
 
 def test_curvas_equal_power_extremos():
@@ -34,6 +35,7 @@ class _FakeDeck:
         self.stopped = False
         self.idle = True
         self.gain_db = 0.0
+        self.master_db = 0.0
         self.pct = 0.0
         self.speed = 1.0
         self.current_file = None
@@ -42,6 +44,9 @@ class _FakeDeck:
         self.speed_calls = []
         self.vol_history = []
         self.start_arg = 0.0
+
+    def refresh_af(self):
+        self.af_refreshes = getattr(self, "af_refreshes", 0) + 1
 
     def is_idle(self):
         return self.idle
@@ -159,12 +164,35 @@ def test_crossfade_respeta_el_ducking():
     assert mixer.deck_a.volume == 100.0
 
 
-def test_normalizacion_aplica_ganancia():
+def test_level_del_deck_es_solo_el_fade():
     mixer = _fake_mixer()
-    mixer.deck_a.gain_db = -6.0
-    assert abs(mixer._level(1.0, mixer.deck_a) - 50.12) < 0.1
-    mixer.deck_a.gain_db = 0.0
-    assert mixer._level(0.5, mixer.deck_a) == 50.0
+    assert mixer._level(1.0) == 100.0
+    assert mixer._level(0.5) == 50.0
+    assert mixer._level(0.25) == 25.0
+
+
+def test_ganancia_y_maestro_van_antes_del_limitador():
+    deck = MPVDeck("A", "/tmp/no_existe.sock")
+    deck.gain_db = -6.0
+    deck.master_db = 20.0 * math.log10(1.5)     # maestro en 150
+    graph = deck._af_graph()
+    assert graph.startswith("lavfi=[volume=")
+    assert graph.endswith(MPVDeck.LIMITER + "]")
+    assert "bass" not in graph
+    # con bass swap el filtro queda antes del limitador
+    deck.bass_db = -18.0
+    graph = deck._af_graph()
+    assert "bass=g=-18.0" in graph
+    assert graph.endswith(MPVDeck.LIMITER + "]")
+
+
+def test_subir_el_maestro_no_pasa_del_100_en_el_deck():
+    mixer = _fake_mixer()
+    mixer.deck_a.idle = False
+    mixer.deck_a.pct = 1.0
+    mixer.set_master_volume(150)
+    assert abs(mixer.deck_a.master_db - 3.5218) < 0.01
+    assert mixer.deck_a.volume == 100.0      # el boost va en el filtro
 
 
 def test_bass_swap_pasa_los_graves():

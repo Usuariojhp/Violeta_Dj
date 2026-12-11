@@ -64,6 +64,10 @@ def test_camelot_compatibilidad():
     assert camelot_from_key("C major") == "8B"
     assert camelot_from_key("G major") == "9B"
     assert camelot_from_key("E minor") == "9A"
+    # B no puede compartir clase de tono con A# (bug historico)
+    assert camelot_from_key("B major") == "1B"
+    assert camelot_from_key("B minor") == "10A"
+    assert camelot_from_key("Bb major") == "6B"
     assert camelot_from_key("garbage") is None
     assert camelot_compatible("8A", "8B")  # relativa
     assert camelot_compatible("8A", "9A")  # +1
