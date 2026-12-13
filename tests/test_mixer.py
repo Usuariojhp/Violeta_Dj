@@ -517,3 +517,135 @@ def test_restart_reanuda_la_pista(monkeypatch):
     assert ("speed", 1.02) in calls
     assert ("bass", -18.0) in calls
     assert ("vol", 50.0) in calls
+
+
+# --- alineacion fina con audio-pts ------------------------------------------
+
+def _bpm_grid(monkeypatch, bpm=120.0):
+    monkeypatch.setattr(dj_mixer.beatdetect, 'peek', lambda path: {
+        '/vieja.mp3': {'bpm': bpm, 'offset': 0.0},
+        '/nueva.mp3': {'bpm': bpm, 'offset': 0.0},
+    }.get(path))
+
+
+def test_start_on_beat_prefiere_audio_pts(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _fake_mixer()
+    old, new = mixer.deck_a, mixer.deck_b
+    old.track_info = {'path': '/vieja.mp3'}
+    old.speed = 1.0
+    calls = {'time_pos': 0}
+
+    def time_pos():
+        calls['time_pos'] += 1
+        return 10.2          # fase 0.4: seria un disparo tarde
+
+    old.get_audio_pts = lambda: 10.0   # fase 0: ya esta en el beat
+    old.get_time_pos = time_pos
+    assert mixer._start_on_beat(old, new, '/nueva.mp3', 0.0,
+                                mixer.fade_token) is True
+    assert new.paused is False
+    assert calls['time_pos'] == 0
+
+
+def test_audible_pos_cae_a_time_pos_si_no_hay_audio_pts():
+    class _SoloTimePos:
+        def get_audio_pts(self):
+            return None
+
+        def get_time_pos(self):
+            return 4.2
+
+    assert DJMixer._audible_pos(_SoloTimePos()) == 4.2
+    # la alineacion fina no acepta time-pos como regla
+    assert DJMixer._audible_pos(_SoloTimePos(), fallback=False) is None
+
+
+def test_sync_plan_usa_el_grid_natural_con_tempo_cambiado(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _fake_mixer()
+    old = mixer.deck_a
+    old.track_info = {'path': '/vieja.mp3'}
+    old.speed = 1.02                 # el deck ya venia beatmatcheado
+    old.get_time_pos = lambda: 30.0  # 60 beats exactos de 0.5 s: fase 0
+    ratio, start = mixer.sync_plan(old, '/nueva.mp3')
+    assert abs(ratio - 1.02) < 1e-9
+    assert start == 0.0
+
+
+def _mixer_con_audio_pts(old_pos, new_pos):
+    mixer = _fake_mixer()
+    mixer.ALIGN_WARMUP = 0.0
+    mixer.ALIGN_SAMPLE_SECS = 0.0
+    mixer.deck_a.get_audio_pts = lambda: old_pos
+    mixer.deck_b.get_audio_pts = lambda: new_pos
+    return mixer
+
+
+def test_measure_phase_error_adelanta_la_entrante_retrasada(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _mixer_con_audio_pts(10.0, 9.98)   # 20 ms atrasada
+    mixer.deck_a.track_info = {'path': '/vieja.mp3'}
+    extra = mixer._measure_phase_error(mixer.deck_a, mixer.deck_b,
+                                       '/nueva.mp3')
+    # 20 ms repartidos en los 4 s de correccion: +0.5 % de velocidad
+    assert abs(extra - 0.005) < 1e-9
+
+
+def test_measure_phase_error_frena_la_entrante_adelantada(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _mixer_con_audio_pts(10.0, 10.02)  # 20 ms adelantada
+    mixer.deck_a.track_info = {'path': '/vieja.mp3'}
+    extra = mixer._measure_phase_error(mixer.deck_a, mixer.deck_b,
+                                       '/nueva.mp3')
+    assert abs(extra + 0.005) < 1e-9
+
+
+def test_measure_phase_error_ignora_medio_beat(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _mixer_con_audio_pts(10.0, 10.25)  # medio beat: fallo el plan grueso
+    mixer.deck_a.track_info = {'path': '/vieja.mp3'}
+    assert mixer._measure_phase_error(mixer.deck_a, mixer.deck_b,
+                                      '/nueva.mp3') == 0.0
+
+
+def test_measure_phase_error_sin_audio_pts_no_bloquea(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _fake_mixer()     # decks de prueba: solo time-pos, sin audio-pts
+    mixer.deck_a.track_info = {'path': '/vieja.mp3'}
+    t0 = time.monotonic()
+    assert mixer._measure_phase_error(mixer.deck_a, mixer.deck_b,
+                                      '/nueva.mp3') == 0.0
+    assert time.monotonic() - t0 < 0.05
+
+
+def test_measure_phase_error_solo_en_modo_beat(monkeypatch):
+    _bpm_grid(monkeypatch)
+    mixer = _mixer_con_audio_pts(10.0, 9.98)
+    mixer.deck_a.track_info = {'path': '/vieja.mp3'}
+    mixer.mix_mode = 'bass'
+    assert mixer._measure_phase_error(mixer.deck_a, mixer.deck_b,
+                                      '/nueva.mp3') == 0.0
+
+
+def test_crossfade_aplica_y_devuelve_el_ajuste_fino():
+    mixer = _fake_mixer()
+    mixer.ALIGN_WARMUP = 0.0
+    mixer.ALIGN_SAMPLE_SECS = 0.0
+    monkeypatch_peek = {'/a.mp3': {'bpm': 120.0, 'offset': 0.0},
+                        '/b.mp3': {'bpm': 120.0, 'offset': 0.0}}
+    original = dj_mixer.beatdetect.peek
+    dj_mixer.beatdetect.peek = lambda path: monkeypatch_peek.get(path)
+    try:
+        mixer.deck_a.get_audio_pts = lambda: 10.0
+        mixer.deck_b.get_audio_pts = lambda: 9.98
+        mixer.play_track({'path': '/a.mp3'}, crossfade_sec=0)
+        mixer.deck_a.idle = False
+        mixer.deck_a.pct = 1.0
+        mixer.play_track({'path': '/b.mp3'}, crossfade_sec=0.6)
+        time.sleep(0.8)
+    finally:
+        dj_mixer.beatdetect.peek = original
+    # se aplico el micro pitch bend y despues volvio al ratio del beatmatch
+    assert any(abs(sp - 1.005) < 1e-9 for sp in mixer.deck_b.speed_calls)
+    assert mixer.deck_b.speed == 1.0

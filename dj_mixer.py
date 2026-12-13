@@ -218,6 +218,15 @@ class MPVDeck:
         val = self.get_property("time-pos")
         return float(val) if val is not None else 0.0
 
+    def get_audio_pts(self):
+        """Posicion audible estimada (mpv le descuenta el buffer del driver).
+
+        `time-pos` avanza a saltos de ~50 ms; `audio-pts` lo hace de forma
+        continua, asi que sirve como regla para alinear el beat.
+        """
+        val = self.get_property("audio-pts")
+        return float(val) if isinstance(val, (int, float)) else None
+
     def get_duration(self):
         val = self.get_property("duration")
         return float(val) if val is not None else 0.0
@@ -352,6 +361,23 @@ class DJMixer:
     SETTLE_STEP = 0.25
     # Cada cuanto se revisa si mpv sigue vivo (sin IPC, solo poll()).
     ALIVE_CHECK_SECS = 2.0
+    # Alineacion fina: se mide la fase ya sonando (audio-pts) y se cierra el
+    # residuo del buffer con un micro pitch bend, sin seeks ni audio-delay.
+    # Tras despausar, `audio-pts` pasa por un transitorio (empieza en la
+    # posicion de carga, cae por el buffer del driver y recien ahi avanza).
+    # Hay que dejar pasar ese hueco antes de medir o la muestra no vale.
+    ALIGN_WARMUP = 0.20
+    ALIGN_READY_SECS = 0.6   # margen para que audio-pts deje el transitorio
+    ALIGN_SAMPLES = 8
+    ALIGN_SAMPLE_SECS = 0.04
+    ALIGN_MIN_ERR = 0.005    # menos de 5 ms no se toca
+    ALIGN_MAX_ERR = 0.250    # mas de eso no es un residuo fino
+    ALIGN_SECS = 4.0         # tiempo para cerrar el error
+    ALIGN_MAX_EXTRA = 0.03   # +-3 % de velocidad extra como tope
+    # Retardo audible al despausar: se dispara el unpause antes del beat para
+    # que el primer sonido caiga en el beat. El residuo que quede lo cierra
+    # la alineacion fina.
+    ENTRY_LEAD_DEFAULT = 0.20
 
     def __init__(self):
         tmp = tempfile.gettempdir()
@@ -367,6 +393,9 @@ class DJMixer:
         self.voice_lock = threading.Lock()
         self.fade_token = 0
         self.fade_lock = threading.Lock()
+        # Anticipacion del unpause (segundos). El residuo fino que quede se
+        # corrige despues con `_measure_phase_error`.
+        self._entry_lead = self.ENTRY_LEAD_DEFAULT
         self._alive_lock = threading.Lock()
         self._alive_checked = 0.0
         # fade: solo equal-power | bass: fade + bass swap | beat: + beatmatch
@@ -488,6 +517,28 @@ class DJMixer:
         if data:
             track_info.update(data)
 
+    @staticmethod
+    def _audible_pos(deck, fallback=True):
+        """Posicion que se esta oyendo: `audio-pts` y, si falta, `time-pos`.
+
+        Con `fallback=False` exige `audio-pts`: la alineacion fina no puede
+        medirse con `time-pos` (avanza a saltos de ~50 ms).
+        """
+        getter = getattr(deck, 'get_audio_pts', None)
+        if getter is not None:
+            try:
+                pos = getter()
+            except Exception:
+                pos = None
+            if isinstance(pos, (int, float)) and pos > 0:
+                return float(pos)
+        if not fallback:
+            return None
+        try:
+            return float(deck.get_time_pos())
+        except Exception:
+            return None
+
     def _start_on_beat(self, old_deck, new_deck, new_path, start, token):
         """Espera al beat de la saliente y arranca ahi la entrante.
 
@@ -499,6 +550,7 @@ class DJMixer:
         target = None
         old_interval = None
         old_off = 0.0
+        old_speed = 1.0
         try:
             old_path = (getattr(old_deck, 'track_info', None) or {}).get('path')
             old_beat = beatdetect.peek(old_path) if old_path else None
@@ -509,26 +561,32 @@ class DJMixer:
             if old_bpm > 0 and new_bpm > 0:
                 old_off = float(old_beat.get('offset') or 0.0)
                 new_off = float(new_beat.get('offset') or 0.0)
-                old_interval = 60.0 / (old_bpm * old_speed)
-                # `start` esta en tiempo de pista de la entrante: su fase se
-                # calcula con el intervalo natural (sin el ratio de tempo).
+                # La fase se mide en tiempo de pista: `audio-pts` y `time-pos`
+                # avanzan con la velocidad, pero el grid es el natural.
+                old_interval = 60.0 / old_bpm
                 new_interval = 60.0 / new_bpm
                 target = ((float(start) - new_off) / new_interval) % 1.0
         except (TypeError, ValueError, AttributeError):
             target = None
         if target is not None and old_interval:
-            deadline = time.monotonic() + old_interval * 1.05
+            beat_real = old_interval / max(0.5, old_speed)
+            # El audio tarda ~L en salir tras el unpause: se dispara antes.
+            # El limite de 0.45 beat evita que a BPM alto el disparo caiga en
+            # el beat anterior.
+            lead = getattr(self, '_entry_lead', 0.0) or 0.0
+            lead = min(lead, beat_real * 0.45)
+            trigger = (target - (lead / beat_real)) % 1.0
+            deadline = time.monotonic() + beat_real * 1.05
             while time.monotonic() < deadline:
                 with self.fade_lock:
                     if token != self.fade_token:
                         new_deck.pause(False)
                         return False
-                try:
-                    pos = float(old_deck.get_time_pos())
-                except Exception:
+                pos = self._audible_pos(old_deck)
+                if pos is None:
                     break
                 phase = ((pos - old_off) / old_interval) % 1.0
-                distance = (target - phase) % 1.0
+                distance = (trigger - phase) % 1.0
                 if distance <= 0.02 or distance >= 0.98:
                     break
                 time.sleep(0.01)
@@ -556,6 +614,79 @@ class DJMixer:
                     pass
         finally:
             lock.release()
+
+    def _measure_phase_error(self, old_deck, new_deck, new_path):
+        """Residuo de alineacion medido con las dos pistas ya sonando.
+
+        `audio-pts` es la unica regla fina: `time-pos` avanza a saltos de
+        ~50 ms y su diferencia entre decks varia 100+ ms. Se toma la mediana
+        de varias muestras para ignorar el transitorio del buffer.
+
+        Devuelve la velocidad extra a aplicar (dimensionless, con tope) o 0.0
+        si no hay nada que corregir o falta informacion de beat.
+        """
+        if not self.beat_enabled:
+            return 0.0
+        old_path = (getattr(old_deck, 'track_info', None) or {}).get('path')
+        old_beat = beatdetect.peek(old_path) if old_path else None
+        new_beat = beatdetect.peek(new_path) if new_path else None
+        if not old_beat or not new_beat:
+            return 0.0
+        try:
+            old_bpm = float(old_beat.get('bpm'))
+            new_bpm = float(new_beat.get('bpm'))
+            old_off = float(old_beat.get('offset') or 0.0)
+            new_off = float(new_beat.get('offset') or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if old_bpm <= 0 or new_bpm <= 0:
+            return 0.0
+        # `audio-pts` es imprescindible y no existe en los decks de prueba:
+        # sin el, `time-pos` no tiene resolucion para esto.
+        if not (hasattr(old_deck, 'get_audio_pts')
+                and hasattr(new_deck, 'get_audio_pts')):
+            return 0.0
+
+        old_interval = 60.0 / old_bpm
+        new_interval = 60.0 / new_bpm
+        time.sleep(self.ALIGN_WARMUP)
+
+        # Tras despausar, audio-pts puede quedar en la posicion de carga o
+        # negativo mientras el driver vacia su buffer. Se espera a que los
+        # dos decks reporten una posicion audible positiva.
+        deadline = time.monotonic() + self.ALIGN_READY_SECS
+        while True:
+            old_pos = self._audible_pos(old_deck, fallback=False)
+            new_pos = self._audible_pos(new_deck, fallback=False)
+            if old_pos is not None and new_pos is not None and new_pos > 0:
+                break
+            if time.monotonic() >= deadline:
+                return 0.0
+            time.sleep(0.02)
+
+        samples = []
+        for _ in range(self.ALIGN_SAMPLES):
+            old_pos = self._audible_pos(old_deck, fallback=False)
+            new_pos = self._audible_pos(new_deck, fallback=False)
+            if old_pos is None or new_pos is None or new_pos <= 0:
+                if not samples:
+                    return 0.0
+                break
+            samples.append(beat_phase_offset(old_pos, old_off, old_interval,
+                                             new_pos, new_off, new_interval))
+            time.sleep(self.ALIGN_SAMPLE_SECS)
+        if len(samples) < 3:
+            return 0.0
+
+        samples.sort()
+        err = samples[len(samples) // 2]
+        # Un error de medio beat no es un residuo fino: fallo el plan grueso.
+        if abs(err) > min(self.ALIGN_MAX_ERR, new_interval * 0.45):
+            return 0.0
+        if abs(err) < self.ALIGN_MIN_ERR:
+            return 0.0
+        extra = err / self.ALIGN_SECS
+        return max(-self.ALIGN_MAX_EXTRA, min(self.ALIGN_MAX_EXTRA, extra))
 
     def _settle_speed(self, deck, from_ratio, token):
         """Devuelve el tempo natural con un pitch bend de ~10 s.
@@ -601,10 +732,11 @@ class DJMixer:
             ratio = 1.0
         start = 0.0
         try:
-            old_pos = old_deck.get_time_pos()
+            old_pos = self._audible_pos(old_deck)
             old_off = float(old_beat.get('offset') or 0.0)
             new_off = float(new_beat.get('offset') or 0.0)
-            old_interval = 60.0 / (old_bpm * old_speed)
+            # La fase vive en tiempo de pista: el intervalo es el natural.
+            old_interval = 60.0 / old_bpm
             new_interval = 60.0 / new_bpm
             # Referencia de fase cerca del inicio: cualquier beat sirve, el
             # grid es periodico. Asi no saltamos 30 s de intro.
@@ -710,6 +842,18 @@ class DJMixer:
             if not self._start_on_beat(old_deck, new_deck, filepath, start,
                                        token):
                 return
+            # Residuo del buffer de mpv: se mide ya sonando y se cierra con
+            # un micro pitch bend mientras la entrante sigue casi muda.
+            try:
+                extra = self._measure_phase_error(old_deck, new_deck, filepath)
+            except Exception:
+                extra = 0.0
+            align_until = time.monotonic() + self.ALIGN_SECS
+            with self.fade_lock:
+                if token != self.fade_token:
+                    return
+                if extra:
+                    new_deck.set_speed(ratio + extra)
             steps = max(10, int(crossfade_sec * 10))  # un paso cada ~100 ms
             delay = max(0.02, crossfade_sec / steps)
             swapped = False
@@ -718,6 +862,9 @@ class DJMixer:
                     # Si llego un nuevo crossfade, cedemos el control de los decks
                     if token != self.fade_token:
                         return
+                    if extra and time.monotonic() >= align_until:
+                        new_deck.set_speed(ratio)
+                        extra = 0.0
                     out_pct, in_pct = crossfade_gains(i / steps)
                     self._apply(old_deck, old_start * out_pct)
                     self._apply(new_deck, in_pct)
@@ -730,6 +877,8 @@ class DJMixer:
             with self.fade_lock:
                 if token != self.fade_token:
                     return
+                if extra:
+                    new_deck.set_speed(ratio)
                 old_deck.stop()
                 old_deck.set_speed(1.0)
                 old_deck.set_bass_cut(0.0)

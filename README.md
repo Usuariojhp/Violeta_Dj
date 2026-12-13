@@ -290,7 +290,7 @@ pistas (nunca silencio). El modo se cambia con `k` y se guarda en
 | :--- | :--- |
 | `fade` | Crossfade equal-power (cos/sin), sin bache de volumen. |
 | `bass` | Fade + **bass swap**: la entrante arranca con los graves atenuados (-18 dB) y en la mitad del fundido los graves pasan a ella. |
-| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±4 %, más allá suena con artefactos) y la hace entrar en un beat alineado con la que sale: la entrante se carga pausada en la fase correcta y se despausa justo en el beat de la saliente. Al terminar el fundido el tempo natural vuelve con un *pitch bend* lento (~10 s), imperceptible. |
+| `beat` | Todo lo anterior + **beatmatch**: ajusta el tempo de la entrante (hasta ±4 %, más allá suena con artefactos) y la hace entrar en un beat alineado con la que sale: la entrante se carga pausada en la fase correcta y se despausa justo en el beat de la saliente. Ya sonando, el mixer mide el residuo del buffer de MPV con `audio-pts` (no con `time-pos`, que avanza a saltos) y lo cierra con un micro *pitch bend* de hasta ±3 % durante ~4 s, mientras la entrante todavía está muda. Al terminar el fundido el tempo natural vuelve con un *pitch bend* lento (~10 s), imperceptible. |
 
 Encima del modo, el mixer decide *cuándo* y *por dónde* mezclar:
 
